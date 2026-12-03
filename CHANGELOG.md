@@ -34,6 +34,18 @@ locale 后失效。现改为两级定位：
 - `PLANNER_SHELL_SENTENCES` 换成 1.4.8 默认与 focus 模板的句式；
 - 删除失效的 `rewrite_tail_user_item` 与 `remove_official_temp_style_items`。
 
+### 变更：manifest 兼容区间收窄到实际依赖
+
+`host_application.min_version` 由 `1.0.0` 提到 `1.4.0`：插件按 1.4.x 的 Hook 集与提示词结构
+适配，更低版本未覆盖。`sdk.min_version`
+由 `2.0.0` 提到 `2.7.0`：插件通过 `ctx.paths.data_dir` 定位预设目录，该接口在 SDK 2.7.0
+引入。`urls.repository` 改为实际分发仓库 `https://github.com/Minepig/cateye_mai_personality_swap`。
+
+插件 id 由 `github.cateye.mai-personality-swap` 改为 `github.minepig.mai-personality-swap`，
+author 改为 minepig。宿主用 id 决定插件目录名与数据目录名，升级后旧数据目录
+`data/plugins/github.cateye.mai-personality-swap/` 下的 `preset/`、`personality/`
+需要手工复制到新 id 目录，旧插件目录也要删除，否则宿主会把两者当成不同插件同时加载。
+
 ## 1.4.7
 
 > 2026-09-29 安全与规范加固（市场 #680 审核中提交，本次改动涉及 manifest

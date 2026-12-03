@@ -24,8 +24,8 @@ TOML 预设，再按聊天流手动切换，或按条件、概率、权重自动
 - 加载入口为模块级 `create_plugin()`，`config_model` 为
   `MaiPersonalitySwapConfig`（`plugin.py:472-493,2255-2258`）。插件不随包附带
   `config.toml`；配置字段带中文 label/hint 与 UI 元数据，在 WebUI 插件配置页修改。
-- manifest 声明的兼容区间：`host_application` 1.0.0 ~ 1.99.99，`sdk`
-  2.0.0 ~ 2.99.99；插件版本 1.5.0，许可证 MIT。
+- manifest 声明的兼容区间：`host_application` 1.4.0 ~ 1.99.99，`sdk`
+  2.7.0 ~ 2.99.99；插件版本 1.5.0，许可证 MIT。
 - 把插件目录安装到宿主插件目录后由宿主加载。插件根目录的 `maips/`、`preset/`
   随插件保留；运行数据写入宿主分配的数据目录。
 
@@ -641,7 +641,7 @@ AI 侧的完整交付要求（预设字段、脚本触发方式、验证清单�
 宿主按 manifest 插件 id 分配数据目录：
 
 ```
-<MaiBot根>/data/plugins/github.cateye.mai-personality-swap/
+<MaiBot根>/data/plugins/github.minepig.mai-personality-swap/
 ├── preset/
 │   ├── <预设名>.toml
 │   └── backup/                    同名覆盖或删除前的备份
@@ -668,6 +668,6 @@ AI 侧的完整交付要求（预设字段、脚本触发方式、验证清单�
   改写导致配置原文与模板锚点都未命中时，回退为 items 尾部追加。
 - 插件不修改官方 `bot_config.toml`，也不注册 LLM 工具；切回主人格或预设到期后，
   请求恢复官方原样。
-- 许可证：MIT。仓库：<https://github.com/cateyemizuki/cateye_mai_personality_swap>。
+- 许可证：MIT。仓库：<https://github.com/Minepig/cateye_mai_personality_swap>（上游：<https://github.com/cateyemizuki/cateye_mai_personality_swap>）。
 - 版本历史见 [CHANGELOG.md](CHANGELOG.md)；维护者实现说明见
   [开发文档.md](开发文档.md)。

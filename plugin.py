@@ -35,7 +35,7 @@ system 消息里的官方人格/表达/行为段落**改写**为预设内容—�
     ``_emit_command_result``）。
 
 数据位置（宿主按 manifest 插件 id 分配，插件经 ctx.paths.data_dir 定位）：
-    <MaiBot根>\data\plugins\github.cateye.mai-personality-swap\
+    <MaiBot根>\data\plugins\github.minepig.mai-personality-swap\
       preset\*.toml           预设（TOML 多行字符串，换行可读、原样保留）
       preset\backup\          同名覆盖前的自动备份（数量受 backup_limit 限制）
       personality\*.json      替换状态（按群号/QQ号命名；全局模式 main.json）
