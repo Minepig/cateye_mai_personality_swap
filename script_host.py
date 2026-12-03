@@ -1,6 +1,6 @@
 r"""KubeJS 风格的自定义脚本宿主。
 
-用户脚本放在**插件目录下的 ``maips/``**（与 KubeJS 的 ``kubejs/`` 目录同构），
+用户脚本放在**插件数据目录下的 ``scripts/``**（``data/plugins/<插件 id>/scripts/``），
 ``*.py`` 全部加载、数量不限，通过 ``mps_api`` 的 ``@on_event`` 装饰器订阅事件，
 可以：
 
@@ -21,7 +21,8 @@ r"""KubeJS 风格的自定义脚本宿主。
 - 错误隔离：单个处理函数异常只记日志，不影响其他脚本与 bot 主链路。
 - 加载失败的文件保持"未生效"状态，修复后下次重载自动恢复。
 
-``example.py`` 示例脚本随插件静态分发在 ``maips/`` 内。
+插件安装目录下的 ``maips/`` 只放随包模板（下划线开头，默认不加载）与运维
+自检工具：插件更新会用新版本覆盖该目录，自己的脚本写在数据目录 ``scripts/``。
 """
 
 from __future__ import annotations
@@ -749,10 +750,16 @@ class _Handler:
 class ScriptHost:
     """脚本加载、热重载与事件派发。"""
 
-    def __init__(self, scripts_dir: Path, backend: Any) -> None:
-        """绑定脚本目录与后端（插件实例）。"""
+    def __init__(self, scripts_dir: Path, backend: Any, bundled_dir: Optional[Path] = None) -> None:
+        """绑定用户脚本目录、随包脚本目录与后端（插件实例）。
+
+        ``scripts_dir`` 是用户脚本目录（数据目录 ``scripts/``，插件更新不受影响）；
+        ``bundled_dir`` 是随包模板与运维工具目录（插件安装目录 ``maips/``），
+        同名文件以用户目录为准，可省略。
+        """
 
         self._dir = Path(scripts_dir)
+        self._bundled = Path(bundled_dir) if bundled_dir is not None else None
         self._backend = backend
         self._handlers: Dict[str, List[_Handler]] = {event: [] for event in KNOWN_EVENTS}
         self._owner_counts: Dict[str, int] = {}
@@ -841,19 +848,26 @@ class ScriptHost:
         # 下划线前缀脚本默认不加载（工具库）；仅当后端显式开启
         # （配置 [script].load_underscore_scripts，运维自检工具用）才加载
         load_underscore = bool(getattr(self._backend, "load_underscore_scripts", False))
+        # 随包目录先收集、用户目录后覆盖：同名脚本以用户目录版本为准
+        candidates: Dict[str, Path] = {}
+        if self._bundled is not None:
+            for path in sorted(self._bundled.glob("*.py")):
+                candidates[path.name] = path
+        for path in sorted(self._dir.glob("*.py")):
+            candidates[path.name] = path
         seen: Dict[str, Tuple[float, int]] = {}
         loaded = 0
         unchanged = 0
-        for path in sorted(self._dir.glob("*.py")):
-            if path.name.startswith("_") and not load_underscore:
-                continue  # 下划线开头 = 工具库，默认不作为脚本加载
+        for name, path in sorted(candidates.items()):
+            if name.startswith("_") and not load_underscore:
+                continue  # 下划线开头 = 模板/工具库，默认不作为脚本加载
             try:
                 stat = path.stat()
             except OSError:
                 continue
             stamp = (stat.st_mtime, stat.st_size)
-            seen[path.name] = stamp
-            if self._mtimes.get(path.name) == stamp:
+            seen[name] = stamp
+            if self._mtimes.get(name) == stamp:
                 unchanged += 1
                 continue
             if self._load_file(path):

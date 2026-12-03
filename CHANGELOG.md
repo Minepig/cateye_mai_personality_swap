@@ -46,6 +46,27 @@ author 改为 minepig。宿主用 id 决定插件目录名与数据目录名，�
 `data/plugins/github.cateye.mai-personality-swap/` 下的 `preset/`、`personality/`
 需要手工复制到新 id 目录，旧插件目录也要删除，否则宿主会把两者当成不同插件同时加载。
 
+### 修复：插件主动发送的状态信息不再进入对话上下文
+
+命令反馈（文本与合并转发）与 `/mps debug` 的人格变换通知，统一以
+`storage_message=False` 投递：聊天界面照常显示，但不写入消息库，replyer /
+planner 读取上下文时不会再看到 `[夺舍麦麦] …` 这类插件自身的状态文本。
+
+### 变更：用户脚本目录迁到数据目录 `scripts/`
+
+脚本目录从插件安装目录的 `maips/` 改为插件数据目录的 `scripts/`
+（`data/plugins/github.minepig.mai-personality-swap/scripts/`）。插件更新会重装或
+覆盖安装目录，写在里面的脚本会丢。插件安装目录的 `maips/` 保留为随包模板目录，
+只放下划线开头的示例与自检工具，默认不加载；两个目录有同名脚本时以数据目录为准。
+旧版本把脚本放在插件目录的用户，需要把 `.py` 文件复制到数据目录 `scripts/`。
+
+### 新增：随包模板 `_keyword_switch_once.py`
+
+`maips/_keyword_switch_once.py` 演示“单点触发”：对每条消息 `ctx.veto()` 关闭内置
+自动替换，只有指定用户（`ALLOWED_USER_IDS`，留空时为管理员）发来含
+`【切换人格】` 的消息时才按权重抽一次，排除当前人格，抽中主人格则恢复、抽中
+预设则切换。复制到数据目录 `scripts/` 并去掉文件名前的下划线后生效。
+
 ## 1.4.7
 
 > 2026-09-29 安全与规范加固（市场 #680 审核中提交，本次改动涉及 manifest

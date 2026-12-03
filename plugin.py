@@ -18,7 +18,7 @@ system 消息里的官方人格/表达/行为段落**改写**为预设内容—�
     /mps maiload <名称>        ★ 合并转发输出指定预设（供手动改回官方配置）
     /mps swap [名称] [时长]    ★ 切换当前聊天流人格；不带名称（留空/0）即切回主人格
     /mps weight <名称> <权重>  ★ 设置预设权重（持久化，重启保留；须为有限正数）
-    /mps debug [true|false]   ★ 查询/切换 debug 模式（开启后人格变换通知触发聊天流）
+    /mps debug [true|false]   ★ 查询/切换 debug 模式（开启后人格变换通知触发聊天流，不写入消息存储）
     /mps status                查看替换状态（公开；非管理员只显示当前聊天流的明细）
     /mps list                  列出全部预设名称（公开）
     /maisave [名称] [时长]     ★ 等价 /mps maisave
@@ -235,22 +235,22 @@ class ScriptSectionConfig(PluginConfigBase):
             "是否使用 maips 脚本接管配置项。开启后：忽略本项以下的自动替换行为"
             "配置项（替换行为 / 触发条件 / 权重 / 预设，均按默认值处理），"
             "仅「插件总开关」「配置版本号」与「黑白名单」继续生效；"
-            "自动替换行为完全由插件目录 maips/ 下的脚本设定（未设定的项默认留空，即不产生自动替换）；"
+            "自动替换行为完全由数据目录 scripts/ 下的脚本设定（未设定的项默认留空，即不产生自动替换）；"
             "注入恒为覆盖式（无注入方式配置项，不受接管影响）；"
             "脚本引擎随之自动启用（脚本引擎的 timer 间隔与热重载开关不受影响）"
         ),
         json_schema_extra={
             "label": "脚本接管配置",
-            **_ui_i18n("Script takeover", "Let maips scripts control swap behavior"),
+            **_ui_i18n("Script takeover", "Let data-dir scripts control swap behavior"),
             "hint": "脚本接管自动替换",
         },
     )
     enabled: bool = Field(
         default=True,
-        description="启用 KubeJS 风格自定义脚本（插件目录 maips/*.py，可放多个脚本，支持条件控制/直接切换人格）；脚本接管开启时本项被忽略（引擎自动启用）",
+        description="启用 KubeJS 风格自定义脚本（数据目录 scripts/*.py，可放多个脚本，支持条件控制/直接切换人格）；脚本接管开启时本项被忽略（引擎自动启用）",
         json_schema_extra={
             "label": "启用脚本",
-            **_ui_i18n("Enable scripts", "Load maips/*.py custom scripts"),
+            **_ui_i18n("Enable scripts", "Load scripts/*.py custom scripts"),
             "hint": "启用自定义脚本",
         },
     )
@@ -276,14 +276,14 @@ class ScriptSectionConfig(PluginConfigBase):
     load_underscore_scripts: bool = Field(
         default=False,
         description=(
-            "是否加载下划线前缀脚本（maips/_*.py，如运维自检工具 _maips_selfcheck.py）。"
+            "是否加载下划线前缀脚本（scripts/_*.py 与 maips/_*.py，如运维自检工具 _maips_selfcheck.py）。"
             "默认关闭：下划线脚本只作工具库存在、不执行；开启后与普通脚本同样加载执行"
             "（自检触发仍需 debug 开启 + 管理员发触发词）。仅在自己管理的环境临时开启，"
             "用完即关"
         ),
         json_schema_extra={
             "label": "加载下划线前缀脚本",
-            **_ui_i18n("Load underscore-prefixed scripts", "Also load maips/_*.py (ops/self-check tools)"),
+            **_ui_i18n("Load underscore-prefixed scripts", "Also load _*.py (ops/self-check tools)"),
             "hint": "默认关闭；自检脚本等运维工具需开启才加载",
         },
     )
@@ -560,7 +560,7 @@ class MaiPersonalitySwapPlugin(MaiBotPlugin):
         await self._warm_bot_name()
         script_loaded = 0
         if bool(self.config.script.enabled) or self._takeover_active():
-            self._script_host = ScriptHost(self._scripts_dir(), backend=self)
+            self._script_host = ScriptHost(self._scripts_dir(), backend=self, bundled_dir=self._bundled_scripts_dir())
             self._script_host.install_shim()
             report = self._script_host.scan_and_reload(force=True)
             script_loaded = report["loaded"]
@@ -675,14 +675,24 @@ class MaiPersonalitySwapPlugin(MaiBotPlugin):
                               + (f"（跳过 {skipped} 个）" if skipped else ""))
 
     def _scripts_dir(self) -> Path:
-        """自定义脚本目录：插件目录下的 ``maips/``（KubeJS 的 kubejs/ 同构）。
+        """用户脚本目录：插件数据目录下的 ``scripts/``。
 
-        插件目录由 plugin.py 自身位置推导；``_maips_dir_override`` 仅供
-        无插件目录形态的环境（如本地验证）注入。
+        数据目录固定为 ``data/plugins/<插件 id>/``，插件更新不会重建它，脚本
+        因此不会随插件更新丢失。``_maips_dir_override`` 仅供无宿主数据目录的
+        环境（如本地验证）注入。
         """
 
         if self._maips_dir_override is not None:
             return self._maips_dir_override
+        return self._data_base() / "scripts"
+
+    def _bundled_scripts_dir(self) -> Path:
+        """随包脚本目录：插件安装目录下的 ``maips/``。
+
+        只放示例模板（下划线开头，默认不加载）与运维自检工具；插件更新会覆盖
+        该目录，自己的脚本必须放在数据目录 ``scripts/`` 里。
+        """
+
         return Path(__file__).resolve().parent / "maips"
 
     @property
@@ -1534,7 +1544,13 @@ class MaiPersonalitySwapPlugin(MaiBotPlugin):
             return
 
         async def _send_debug_text() -> None:
-            await self.ctx.send.text(f"[夺舍麦麦] {message}", trigger_stream_id)
+            # storage_message=False：通知只投递到聊天界面，不写入消息库，
+            # 因此不会进入 replyer / planner 的对话上下文
+            await self.ctx.send.text(
+                f"[夺舍麦麦] {message}",
+                trigger_stream_id,
+                storage_message=False,
+            )
 
         def _on_done(task: asyncio.Task) -> None:
             if task.cancelled():
@@ -1917,6 +1933,8 @@ class MaiPersonalitySwapPlugin(MaiBotPlugin):
 
         debug 开启后，每次人格变换都会把一条通知发到**触发该变换的聊天流**
         （而非所有受影响的聊天流；无法定位触发方时不发，仅记日志）。
+        通知以 ``storage_message=False`` 投递，只出现在聊天界面，不写入消息库，
+        因此不会进入 replyer / planner 的对话上下文。
         开关持久化，重启保留。
         """
 
@@ -1927,7 +1945,7 @@ class MaiPersonalitySwapPlugin(MaiBotPlugin):
             return True, f"debug 模式当前：{state_text}（/mps debug true|false 切换）", True
         if arg in ("true", "1", "on", "开"):
             self.state.save_debug_flag(True)
-            return True, "✅ debug 模式已开启：每次人格变换将通知触发的聊天流", True
+            return True, "✅ debug 模式已开启：每次人格变换将通知触发的聊天流（不写入消息存储，不进入对话上下文）", True
         if arg in ("false", "0", "off", "关"):
             self.state.save_debug_flag(False)
             return True, "✅ debug 模式已关闭", True
@@ -1969,7 +1987,7 @@ class MaiPersonalitySwapPlugin(MaiBotPlugin):
         else:
             lines.append("预设权重：（无——预设不参与自动抽取；可在配置页「预设权重表」或 /mps weight 设置）")
         debug_text = "开启" if self.state.load_debug_flag() else "关闭"
-        lines.append(f"debug 模式：{debug_text}（人格变换通知触发聊天流，/mps debug true|false 切换）")
+        lines.append(f"debug 模式：{debug_text}（人格变换通知触发聊天流且不写入消息存储，/mps debug true|false 切换）")
         return True, "\n".join(lines), True
 
     async def _cmd_list(self) -> Tuple[bool, str, bool]:
@@ -2038,7 +2056,7 @@ class MaiPersonalitySwapPlugin(MaiBotPlugin):
             return True, "\n".join(lines), True
         lines = ["【自定义脚本】"]
         lines.extend(self._script_host.describe())
-        lines.append("重载：/mps script reload；脚本目录：插件目录 maips/（可放多个 .py 脚本，_ 开头为工具库不加载）")
+        lines.append("重载：/mps script reload；用户脚本目录：数据目录 scripts/（随包模板在插件目录 maips/，_ 开头默认不加载）")
         return True, "\n".join(lines), True
 
     # ------------------------------------------------------------------
@@ -2101,10 +2119,14 @@ class MaiPersonalitySwapPlugin(MaiBotPlugin):
                 }
             )
         try:
-            await self.ctx.send.forward(messages, stream_id)
+            await self.ctx.send.forward(messages, stream_id, storage_message=False)
         except Exception as exc:
             self._log("warning", f"合并转发失败，回退为文本发送：{exc}")
-            await self.ctx.send.text(f"{title}\n\n" + "\n".join(body_lines), stream_id)
+            await self.ctx.send.text(
+                f"{title}\n\n" + "\n".join(body_lines),
+                stream_id,
+                storage_message=False,
+            )
 
     async def _emit_command_result(self, stream_id: str, response: Optional[str]) -> None:
         """把命令返回的 response 真正发给用户（宿主只把它写日志，不自动回显）。
@@ -2121,7 +2143,7 @@ class MaiPersonalitySwapPlugin(MaiBotPlugin):
         short = len(lines) <= self.COMMAND_TEXT_MAX_LINES and len(text) <= self.COMMAND_TEXT_MAX_CHARS
         if short:
             try:
-                await self.ctx.send.text(text, stream_id)
+                await self.ctx.send.text(text, stream_id, storage_message=False)
             except Exception as exc:
                 self._log("warning", f"命令反馈文本发送失败：{exc}")
             return
@@ -2140,10 +2162,10 @@ class MaiPersonalitySwapPlugin(MaiBotPlugin):
             {"user_id": FORWARD_USER_ID, "nickname": FORWARD_NICKNAME, "segments": [{"type": "text", "content": body}]},
         ]
         try:
-            await self.ctx.send.forward(messages, stream_id)
+            await self.ctx.send.forward(messages, stream_id, storage_message=False)
         except Exception as exc:
             self._log("warning", f"合并转发失败，回退为文本发送：{exc}")
-            await self.ctx.send.text(f"{header}\n\n{body}", stream_id)
+            await self.ctx.send.text(f"{header}\n\n{body}", stream_id, storage_message=False)
 
     def _format_swap_state(self, key: str, state: SwapState) -> str:
         """格式化单个替换状态行。"""

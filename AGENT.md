@@ -64,8 +64,10 @@
 
 ## 2. 文件与环境约定
 
-- 脚本目录：插件目录下的 `maips/`。每个顶层 `.py` 文件是一个独立脚本，
-  **数量不限**，全部会被加载；文件按文件名排序依次注册，同文件内按定义顺序。
+- 脚本目录：插件数据目录下的 `scripts/`（`data/plugins/<插件 id>/scripts/`）。每个
+  顶层 `.py` 文件是一个独立脚本，**数量不限**，全部会被加载；文件按文件名排序
+  依次注册，同文件内按定义顺序。插件安装目录的 `maips/` 只放随包模板（下划线
+  开头，默认不加载）与自检工具，插件更新会覆盖该目录。
 - `_` 开头的文件默认不作为脚本加载（当工具库用，可被其他脚本 `import`）；配置页
   「加载下划线前缀脚本」（`[script].load_underscore_scripts`，默认关）开启后才
   加载执行——运维自检工具 `_maips_selfcheck.py` 即属此类，用完即关。
@@ -654,6 +656,49 @@ def flip_when_full(ctx):
 > 请在 `message`/`bot_message` 事件里判断 `ctx.kv_get(_P, 0)` 达标即切
 > （用 `ctx.scope_key` 拼 KV 键，如 `f"points_{ctx.scope_key}"` 实现逐流隔离）。
 
+### 7.8 指定用户发关键词切换一次（其余消息全部否决）
+
+```python
+import random
+from mps_api import on_event
+
+KEYWORD = "【切换人格】"
+ALLOWED = {"123456789"}   # 留空 set() 则只认管理员
+
+@on_event("message")
+def switch_once(ctx):
+    # 内置自动替换交给本脚本决定：任何消息都先否决
+    ctx.veto()
+    if ctx.is_command or ctx.is_notify:
+        return
+    if ALLOWED and ctx.user_id not in ALLOWED:
+        return
+    if not ALLOWED and not ctx.caller_is_admin:
+        return
+    if KEYWORD not in ctx.text:
+        return
+
+    params = ctx.get_swap_params()
+    weights = {"main": float(params["main_weight"])}
+    weights.update({str(k): float(v) for k, v in params["preset_weights"].items()})
+    current = ctx.current_preset()
+    current_key = "main" if current is None else current
+    pool = {k: v for k, v in weights.items() if v > 0 and k != current_key}
+    if not pool:
+        return
+
+    names = list(pool)
+    picked = random.choices(names, weights=[pool[n] for n in names], k=1)[0]
+    if picked == "main":
+        ctx.revert()
+    else:
+        ctx.swap(picked)
+```
+
+`ctx.veto()` 无条件生效，本轮内置抽取不再运行；`get_swap_params()` 读的是生效
+参数（配置或接管参数），权重变化不需要改脚本。这里的 `"main"` 只是脚本内部
+表示主人格的键，与 `ctx.set_weight` 需要的 `"__main__"` 无关。
+
 ## 8. 预设文件（供脚本切换的目标）
 
 预设存放于**插件数据目录** `preset/<预设名>.toml`（数据目录即
@@ -737,12 +782,12 @@ created_at = "2026-09-06T19:00:00+08:00"
 
 - **本地部署（AI 能直接读插件目录）**：用户已把麦麦的"主人格"用
   `/maisave <名> 0` 保存为预设文件（数据目录 `preset/<名>.toml`）。你应：
-  1. 读插件目录（`README.md` / `AGENT.md` / `开发文档.md` / `maips/` 全部脚本）理解
+  1. 读插件目录（`README.md` / `AGENT.md` / `开发文档.md` / `maips/` 模板）理解
      现有预设、路由脚本与注入方式；
   2. 读用户保存的主人格预设文件（数据目录 `preset/<主人格名>.toml`）——它即"参考基准"；
   3. 按 A.2 派生新预设，**把每个新预设 `.toml` 写进插件根目录 `preset/`**
-     （路由/触发脚本写进 `maips/`）并告诉用户已放好——插件下次加载会把
-     `preset/` 里的预设复制到数据目录；maips 保存即热重载。
+     （路由/触发脚本写进数据目录 `scripts/`）并告诉用户已放好——插件下次加载会把
+     `preset/` 里的预设复制到数据目录；数据目录里的脚本保存即热重载。
   4. **交付后提醒用户**：主人格预设只是参考快照，**非系统必需**——bot 主表现来自
      官方配置本身，该文件不激活就不生效。可让用户**删除它**或**移入数据目录
      `preset/backup/`**（不影响任何功能，重新 `/maisave` 可再生成）。别让它作为
@@ -752,7 +797,8 @@ created_at = "2026-09-06T19:00:00+08:00"
   - **预设文件 → 放进插件目录根部的 `preset/` 文件夹**（`<插件根>/preset/<预设名>.toml`，
     随插件目录一起打包/同步）；插件加载时复制到数据目录，**无需手动进数据目录**；
     数据目录已有同名预设时不会覆盖（同名跳过）；
-  - 路由/触发脚本 → 放进插件目录 `maips/<脚本名>.py`；
+  - 路由/触发脚本 → 放进数据目录 `scripts/<脚本名>.py`（插件安装目录的 `maips/`
+    只放模板，更新会覆盖）；
   - 放好后重启/重载插件，验证 `/mps script list` 无 ❌ → `/mps list`
     能看到导入的预设。
 
@@ -782,7 +828,7 @@ created_at = "2026-09-06T19:00:00+08:00"
 
 | 触发方式 | 做法 |
 |---|---|
-| 固定聊天流 | `@on_event("message")` 里按 `ctx.group_id` / `ctx.user_id` 路由，见 `maips/example.py` 的路由示例 |
+| 固定聊天流 | `@on_event("message")` 里按 `ctx.group_id` / `ctx.user_id` 路由，见 `maips/_example.py` 的路由示例 |
 | 关键词/表情 | `ctx.matches(...)` / `ctx.has_emoji` + `ctx.match_emoji(词, mode="any"\|"all")` |
 | 定时 | `@on_event("timer")` + `ctx.hour/minute`，切换前用 `ctx.current_preset()` 判重 |
 | 周期性/自动轮换 | `load` 事件 `ctx.set_swap_params(...)`（见 5.4）接管自动替换 |
@@ -807,7 +853,7 @@ created_at = "2026-09-06T19:00:00+08:00"
 ### A.3 交付清单与自检（交付前必做）
 
 1. 交付内容 = 每个新人格 1 个 TOML（**放插件根 `preset/`**）+ 路由/触发脚本
-   （放 `maips/`，需要时）+ 一段给用户的"怎么验证"说明；
+   （放数据目录 `scripts/`，需要时）+ 一段给用户的"怎么验证"说明；
 2. **预设名必须与用户 `/mps list` 的实际预设一致**；脚本 `_PRESETS` /
    候选里的每个名字都要真实存在，否则运行期抛 `ValueError`（见第 6 节守则 6）；
 3. 脚本健壮性：`ctx.swap` 包 `try/except`；所有触发词判断避开命令消息
