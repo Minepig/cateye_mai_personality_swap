@@ -1,5 +1,35 @@
 # 更新日志
 
+## 1.5.0
+
+> 2026-12-04 适配 MaiBot 1.4.x（1.4.8 实测）。配置版本 `1.4.7 → 1.5.0`
+> （`compat.suppress_official_temp_style` 更名 `compat.suppress_official_reply_style`）。
+
+### 修复：删除宿主已移除的 `emoji.maisaka.after_select` Hook
+
+MaiBot 1.4.0 起该 Hook 不再注册（表情附件改由语义匹配生成，出站表情自带
+`[表情包: 描述]` 文本）。插件仍声明它会让宿主在组件注册阶段直接报
+`E_BAD_PAYLOAD ... 声明了未注册的 Hook`，整个插件无法加载。现删除该观察者，
+以及只服务于它的 `bot_emoji_emotions` / `record_bot_emoji` /
+`last_bot_emoji_emotion`；`ctx.emoji_emotions()` 保留 hash 索引与段 data 文本
+两条来源，bot 自己发的表情包在 1.4.x 同样带 data 文本，匹配不受影响。
+
+### 变更：覆盖式注入按 MaiBot 1.4.x 的提示结构重建锚点
+
+`replyer` system 简化为「你的名字是…\n{性格}\n{注意力块}\n{漂移块}」，旧锚点
+`现在请你读读之前的聊天记录` / `你可以参考【回复信息参考】中的信息` 已不存在；
+`planner` system 首行改为「你的名字是…你的性格：…你的行为风格是：…」，
+focus 模板写作「{bot_name}的行为风格：」。现按这些固定标记切分：
+
+- replyer 身份段从 `你的名字是` 到注意力块/漂移块前缀，整段重建；
+- planner 重建首行姓名与性格段，行为段到首个空行结束；
+- 官方表达风格改为按 `personality.reply_style` /
+  `personality.multiple_reply_style` 原文在 user 文本里精确替换，配置项
+  `compat.suppress_official_temp_style` 更名
+  `compat.suppress_official_reply_style`；
+- `PLANNER_SHELL_SENTENCES` 换成 1.4.8 默认与 focus 模板的句式；
+- 删除失效的 `rewrite_tail_user_item` 与 `remove_official_temp_style_items`。
+
 ## 1.4.7
 
 > 2026-09-29 安全与规范加固（市场 #680 审核中提交，本次改动涉及 manifest

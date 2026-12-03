@@ -65,11 +65,10 @@ from .injectors import (
     build_expression_block,
     build_identity_correction_block,
     build_persona_block,
-    remove_official_temp_style_items,
     replace_planner_system_text,
     replace_replyer_system_text,
+    replace_text_in_user_items,
     rewrite_first_system_item,
-    rewrite_tail_user_item,
 )
 from .preset_store import PresetStore, PersonaPreset, validate_preset_name
 from .script_host import ScriptHost
@@ -107,7 +106,7 @@ _STREAM_KEY_CACHE_MAX = 4096
 _STREAM_REFRESH_MIN_INTERVAL_SEC = 5.0
 
 # 配置版本：与 _manifest.json 的 version 保持同步（1.2.3 起为硬性要求）
-SUPPORTED_CONFIG_VERSION = "1.4.7"
+SUPPORTED_CONFIG_VERSION = "1.5.0"
 
 
 # ======================================================================
@@ -457,13 +456,13 @@ class CompatSectionConfig(PluginConfigBase):
     __ui_icon__ = "shield"
     __ui_order__ = 7
 
-    suppress_official_temp_style: bool = Field(
+    suppress_official_reply_style: bool = Field(
         default=True,
-        description="预设激活期间忽略官方临时说话风格注入（直接从请求中剔除该消息）",
+        description="预设激活期间把请求里渲染出的官方表达风格原文替换为预设表达",
         json_schema_extra={
-            "label": "忽略官方临时说话风格",
-            **_ui_i18n("Ignore official temp style", "Drop official temporary style injection while a preset is active"),
-            "hint": "忽略官方临时说话风格",
+            "label": "替换官方表达风格",
+            **_ui_i18n("Replace official reply style", "Replace the rendered official reply style with the preset expression"),
+            "hint": "替换官方表达风格",
         },
     )
 
@@ -886,12 +885,12 @@ class MaiPersonalitySwapPlugin(MaiBotPlugin):
             return bool(self._script_host.params.get("per_stream", True))
         return bool(self.config.swap.per_stream)
 
-    def _effective_suppress(self) -> bool:
-        """生效的官方临时风格抑制开关：接管时默认开启。"""
+    def _effective_replace_reply_style(self) -> bool:
+        """生效的官方表达风格替换开关：接管时默认开启。"""
 
         if self._takeover_active():
             return True
-        return bool(self.config.compat.suppress_official_temp_style)
+        return bool(self.config.compat.suppress_official_reply_style)
 
     def _effective_swap_params(self) -> Dict[str, Any]:
         """自动替换管线的生效参数：接管时取脚本运行时参数，否则取配置。"""
@@ -1041,7 +1040,7 @@ class MaiPersonalitySwapPlugin(MaiBotPlugin):
     @HookHandler(
         REPLYER_ITEMS_HOOK,
         name="mps_replyer_items_handler",
-        description="覆盖注入：预设激活时改写请求首条 system 的官方人格/表达段为预设；锚点未命中回退 items 尾部追加；任意模式生效",
+        description="覆盖注入：预设激活时改写请求首条 system 的官方人格段与 user 里的官方表达风格为预设；锚点未命中回退 items 尾部追加；任意模式生效",
         mode=HookMode.BLOCKING,
         order=HookOrder.NORMAL,
     )
@@ -1053,77 +1052,93 @@ class MaiPersonalitySwapPlugin(MaiBotPlugin):
         session_id: str = "",
         **kwargs: Any,
     ) -> Dict[str, Any]:
-        """replyer items 通道：官方临时风格抑制 + 覆盖式注入（恒生效）。
+        """replyer items 通道：把官方人格段与官方表达风格替换为预设（恒生效）。
 
-        预设激活时把首条 system 的官方人格/表达段改写为预设内容——官方人设从
-        请求中真正消失（模型不再有"原人格 vs 注入人格"冲突），到期/revert 后
-        system 恢复官方原样。锚点未命中（自定义 system/其它 locale/异常）回退为
-        items 尾部追加，保证人格仍生效、绝不误删。
+        1.4.x 的请求里，官方人格在 system 首条的身份段（"你的名字是…"），官方
+        表达风格渲染在 user 模板的 {reply_style} 行。预设激活时按宿主的固定标记
+        与官方配置原文分别替换：官方人设从请求里真正消失，模型不再有"原人格 vs
+        注入人格"的冲突。任一锚点未命中（自定义模板/其它 locale/异常）都回退为
+        items 尾部追加，保证人格仍生效、绝不误删官方内容。
         """
 
         if not isinstance(items, list):
             return {"action": "continue"}
         preset = await self._active_preset_for_stream(session_id)
-        modified = dict(kwargs)
+        if preset is None:
+            return {"action": "continue"}
+
+        current_items = list(items)
         changed = False
 
-        if preset is not None and self._effective_suppress():
-            filtered, removed = remove_official_temp_style_items(items)
-            if removed:
-                modified["items"] = filtered
-                changed = True
-                self._log("debug", f"已剔除官方临时说话风格消息 {removed} 条（预设「{preset.name}」激活中）")
+        # ① 官方表达风格：按宿主配置里的原文精确替换为预设表达块
+        style_replaced = 0
+        if self._effective_replace_reply_style():
+            current_items, style_replaced = await self._replace_official_reply_style(current_items, preset)
+        if style_replaced:
+            changed = True
+            self._log(
+                "debug",
+                f"replyer 已替换官方表达风格为预设「{preset.name}」（session={session_id or '未知'}）",
+            )
 
-        if preset is not None:
-            # 覆盖式注入：把首条 system 的官方人格/表达段改写为预设（任意模式恒生效）
-            current_items = list(modified.get("items", items))
-            try:
-                replaced = rewrite_first_system_item(
-                    current_items,
-                    lambda text: replace_replyer_system_text(
-                        text,
-                        bot_name=self._preset_display_name(preset),
-                        preset_persona=preset.persona,
-                        preset_expression=preset.expression,
-                    ),
-                )
-            except Exception as exc:
-                self._log("warning", f"replyer 覆盖注入异常，回退追加式：{exc}")
-                replaced = None
-            if replaced is not None:
-                # 覆盖成功后追加“当前身份”尾注（items 最末，紧邻生成位置）：
-                # 说明上文中官方名发言是切换前旧身份的，当前身份是新人格名。
-                # 仅预设配置了 persona_name 时注入（否则新身份=官方名，无新旧之分）。
-                correction = build_identity_correction_block(preset.persona_name, self._bot_name)
-                if correction:
-                    current_items = list(replaced)
-                    replaced = append_text_item(current_items, correction)
-                    self._log(
-                        "debug",
-                        f"replyer 已追加当前身份尾注（预设「{preset.name}」，session={session_id or '未知'}）",
-                    )
-                modified["items"] = replaced
+        # ② 官方人格段：改写首条 system 的身份段
+        try:
+            replaced = rewrite_first_system_item(
+                current_items,
+                lambda text: replace_replyer_system_text(
+                    text,
+                    bot_name=self._preset_display_name(preset),
+                    preset_persona=preset.persona,
+                ),
+            )
+        except Exception as exc:
+            self._log("warning", f"replyer 覆盖注入异常，回退追加式：{exc}")
+            replaced = None
+
+        if replaced is not None:
+            current_items = list(replaced)
+            changed = True
+            self._log(
+                "debug",
+                f"replyer 覆盖 system 身份段为预设「{preset.name}」（session={session_id or '未知'}）",
+            )
+        else:
+            # 身份段锚点未命中（自定义 system / 非中文模板 / 异常）：回退尾部追加
+            self._warn_anchor_miss("replyer")
+            fallback = assemble_blocks([build_expression_block(preset), build_persona_block(preset)])
+            appended = append_text_item(current_items, fallback) if fallback else None
+            if appended is not None:
+                current_items = appended
                 changed = True
-                self._log("debug", f"replyer 覆盖 system 人格段为预设「{preset.name}」（session={session_id or '未知'}）")
-            else:
-                # 锚点未命中（自定义 system / 非中文模板 / 异常）：回退 items 尾部
-                # 追加式注入，保证预设仍生效；首次告警覆盖已降级
-                self._warn_anchor_miss("replyer")
-                blocks = assemble_blocks(
-                    [build_expression_block(preset), build_persona_block(preset)]
-                    + [build_identity_correction_block(preset.persona_name, self._bot_name)]
-                )
-                if blocks:
-                    modified["items"] = append_text_item(current_items, blocks)
-                    changed = True
-                    self._log("debug", f"replyer system 覆盖锚点未命中，回退追加式注入预设「{preset.name}」")
+                self._log("debug", f"replyer system 覆盖锚点未命中，回退追加式注入预设「{preset.name}」")
+
+        # ③ 表达块：官方风格未被替换时在末尾补一条，保证表达要求仍然生效
+        if not style_replaced and replaced is not None:
+            expression_block = build_expression_block(preset)
+            appended = append_text_item(current_items, expression_block) if expression_block else None
+            if appended is not None:
+                current_items = appended
+                changed = True
+
+        # ④ 身份尾注：说明上文官方名发言是切换前旧身份的，当前身份是新人格名
+        correction = build_identity_correction_block(preset.persona_name, self._bot_name)
+        appended = append_text_item(current_items, correction) if correction else None
+        if appended is not None:
+            current_items = appended
+            changed = True
 
         if not changed:
             return {"action": "continue"}
-        modified["hook_name"] = hook_name
-        modified["session_id"] = session_id
-        modified["item_schema_version"] = item_schema_version
-        return {"action": "continue", "modified_kwargs": modified}
+        return {
+            "action": "continue",
+            "modified_kwargs": {
+                **kwargs,
+                "hook_name": hook_name,
+                "session_id": session_id,
+                "items": current_items,
+                "item_schema_version": item_schema_version,
+            },
+        }
 
     @HookHandler(
         PLANNER_HOOK,
@@ -1141,10 +1156,11 @@ class MaiPersonalitySwapPlugin(MaiBotPlugin):
         session_id: str = "",
         **kwargs: Any,
     ) -> Dict[str, Any]:
-        """planner items 通道：行为风格覆盖注入（恒生效）。
+        """planner items 通道：把官方性格段与行为段替换为预设（恒生效）。
 
-        预设激活时把首条 system 的官方行为风格段改写为预设行为——planner 决策
-        依据的新人设直接进入 system，不再是尾部一条易被忽略的追加消息。
+        1.4.x 的 planner system 首行是"你的名字是{bot_name}…你的性格：…你的行为
+        风格是：…"。预设激活时按宿主固定标记重建姓名/性格段与行为段，planner
+        决策依据的新人设直接进入 system，不再是尾部一条易被忽略的追加消息。
         锚点未命中回退为 items 尾部追加。
         """
 
@@ -1158,6 +1174,7 @@ class MaiPersonalitySwapPlugin(MaiBotPlugin):
                 lambda text: replace_planner_system_text(
                     text,
                     bot_name=self._bot_name,
+                    preset_persona=preset.persona,
                     preset_behavior=preset.behavior,
                     shell_name=preset.persona_name,
                 ),
@@ -1165,62 +1182,36 @@ class MaiPersonalitySwapPlugin(MaiBotPlugin):
         except Exception as exc:
             self._log("warning", f"planner 覆盖注入异常，回退追加式：{exc}")
             replaced = None
-        if replaced is not None:
-            # 覆盖成功后处理身份提醒：
-            # ① 优先改写 host 在 items 末位追加的固定提醒
-            #   （“你需要输出对{官方名}发言的分析，视情况输出文本内容的分析…”——
-            #    宿主用官方昵称渲染，hook 触发前已在 items 里），替换为用户定稿的
-            #    “你现在是{人格名}…上文中{官方名}的发言是人格切换前你以旧身份说过的…”
-            # ② 找不到该提醒（自定义流程/异常）→ 回退在 items 最末追加同文案尾注。
-            correction = build_identity_correction_block(preset.persona_name, self._bot_name)
-            if correction:
-                rewritten = rewrite_tail_user_item(
-                    list(replaced),
-                    prefix="你需要输出对",
-                    new_text=correction,
-                )
-                if rewritten is not None:
-                    final_items = rewritten
-                    self._log(
-                        "debug",
-                        f"planner 已改写末位 host 提醒为当前身份说明（预设「{preset.name}」，session={session_id or '未知'}）",
-                    )
-                else:
-                    final_items = append_text_item(list(replaced), correction)
-                    self._log(
-                        "debug",
-                        f"planner 未找到末位 host 提醒，追加当前身份尾注（预设「{preset.name}」，session={session_id or '未知'}）",
-                    )
-            else:
-                final_items = replaced
-            self._log("debug", f"planner 覆盖 system 行为段为预设「{preset.name}」（session={session_id or '未知'}）")
-            return {
-                "action": "continue",
-                "modified_kwargs": {
-                    **kwargs,
-                    "hook_name": hook_name,
-                    "session_id": session_id,
-                    "items": final_items,
-                    "item_schema_version": item_schema_version,
-                    "tool_definitions": tool_definitions,
-                },
-            }
-        # 锚点未命中 → 回退到下面的追加式（首次告警覆盖已降级）
-        self._warn_anchor_miss("planner")
 
-        block = build_behavior_block(preset)
-        if not block:
-            return {"action": "continue"}
-        # 追加式路径：行为块 + 当前身份说明
-        block = assemble_blocks([block, build_identity_correction_block(preset.persona_name, self._bot_name)])
-        self._log("debug", f"planner 注入预设「{preset.name}」行为风格（session={session_id or '未知'}）")
+        if replaced is not None:
+            final_items = list(replaced)
+            self._log(
+                "debug",
+                f"planner 覆盖 system 人格/行为段为预设「{preset.name}」（session={session_id or '未知'}）",
+            )
+        else:
+            # 锚点未命中 → 回退 items 尾部追加行为块
+            self._warn_anchor_miss("planner")
+            block = build_behavior_block(preset)
+            appended = append_text_item(items, block) if block else None
+            if appended is None:
+                return {"action": "continue"}
+            final_items = appended
+            self._log("debug", f"planner 注入预设「{preset.name}」行为风格（session={session_id or '未知'}）")
+
+        # 身份尾注：planner 看得到 bot 旧身份的发言，明确当前身份与历史归属
+        correction = build_identity_correction_block(preset.persona_name, self._bot_name)
+        appended = append_text_item(final_items, correction) if correction else None
+        if appended is not None:
+            final_items = appended
+
         return {
             "action": "continue",
             "modified_kwargs": {
                 **kwargs,
                 "hook_name": hook_name,
                 "session_id": session_id,
-                "items": append_text_item(items, block),
+                "items": final_items,
                 "item_schema_version": item_schema_version,
                 "tool_definitions": tool_definitions,
             },
@@ -2022,30 +2013,8 @@ class MaiPersonalitySwapPlugin(MaiBotPlugin):
         return True, "\n".join(lines), True
 
     # ------------------------------------------------------------------
-    # Hook：表情包情绪采集
+    # Hook：表情包情绪索引
     # ------------------------------------------------------------------
-
-    @HookHandler(
-        "emoji.maisaka.after_select",
-        name="mps_emoji_select_observer",
-        description="观察 Maisaka 表情选择结果：记录 bot 发送表情包的命中情绪供脚本匹配",
-        mode=HookMode.OBSERVE,
-        order=HookOrder.LATE,
-    )
-    async def on_emoji_select(
-        self,
-        stream_id: str = "",
-        selected_emoji_hash: str = "",
-        matched_emotion: str = "",
-        **kwargs: Any,
-    ) -> None:
-        """表情选择观察（只读）：喂给脚本宿主的表情情绪状态。"""
-
-        del kwargs
-        if self._script_host is None:
-            return
-        self._script_host.record_bot_emoji(stream_id, matched_emotion)
-        self._script_host.record_emoji_index(selected_emoji_hash, "", [matched_emotion] if matched_emotion else [])
 
     @HookHandler(
         "emoji.register.after_build_description",
@@ -2223,6 +2192,62 @@ class MaiPersonalitySwapPlugin(MaiBotPlugin):
             return "" if value is None else str(value)
         self._log("debug", f"官方配置 {key} 返回非标量类型 {type(value).__name__}，按空处理")
         return ""
+
+    async def _read_official_raw(self, key: str) -> Any:
+        """读取官方 bot_config 的原始字段值（不限定标量，供表达风格原文比对）。"""
+
+        try:
+            value = await self.ctx.config.get(key)
+        except Exception as exc:
+            self._log("warning", f"读取官方配置 {key} 失败：{exc}")
+            return None
+        if isinstance(value, dict) and "value" in value and "success" in value:
+            value = value.get("value")
+        return value
+
+    async def _official_reply_style_texts(self) -> List[str]:
+        """官方当前可能渲染进请求的表达风格原文（单条风格与多条风格池）。"""
+
+        texts: List[str] = []
+
+        def _collect(value: Any) -> None:
+            if isinstance(value, str):
+                if value.strip():
+                    texts.append(value.strip())
+            elif isinstance(value, dict):
+                for item in value.values():
+                    _collect(item)
+            elif isinstance(value, list):
+                for item in value:
+                    _collect(item)
+
+        _collect(await self._read_official_raw("personality.reply_style"))
+        _collect(await self._read_official_raw("personality.multiple_reply_style"))
+        # 长文本优先：短风格若是长风格的子串，先替换短的会留下残缺原文
+        texts.sort(key=len, reverse=True)
+        return texts
+
+    async def _replace_official_reply_style(
+        self,
+        items: List[Any],
+        preset: PersonaPreset,
+    ) -> Tuple[List[Any], int]:
+        """把 user 文本里渲染出的官方表达风格原文替换为预设表达块。
+
+        1.4.x 的 reply_style 由宿主渲染进 user 模板的 {reply_style} 行，按官方
+        配置原文做字面替换即可命中；替换处数 > 0 表示这条官方风格已从请求中
+        消失。返回 (新 items, 替换处数)。
+        """
+
+        replacement = build_expression_block(preset)
+        if not replacement:
+            return list(items), 0
+        current = items
+        for style in await self._official_reply_style_texts():
+            current, replaced = replace_text_in_user_items(current, style, replacement)
+            if replaced:
+                return current, replaced
+        return list(items), 0
 
     def _log(self, level: str, message: str) -> None:
         """写插件日志；上下文未就绪时回退到标准 logging。"""

@@ -24,7 +24,7 @@ TOML 预设，再按聊天流手动切换，或按条件、概率、权重自动
   `MaiPersonalitySwapConfig`（`plugin.py:472-493,2255-2258`）。插件不随包附带
   `config.toml`；配置字段带中文 label/hint 与 UI 元数据，在 WebUI 插件配置页修改。
 - manifest 声明的兼容区间：`host_application` 1.0.0 ~ 1.99.99，`sdk`
-  2.0.0 ~ 2.99.99；插件版本 1.4.7，许可证 MIT。
+  2.0.0 ~ 2.99.99；插件版本 1.5.0，许可证 MIT。
 - 把插件目录安装到宿主插件目录后由宿主加载。插件根目录的 `maips/`、`preset/`
   随插件保留；运行数据写入宿主分配的数据目录。
 
@@ -135,7 +135,7 @@ created_at = "2026-09-06T19:00:00+08:00"  # 可选，仅记录
 |---|---|---|
 | `name` | 空 | 仅作记录；实际以文件名为准 |
 | `persona_name` | 空 | 可选。该人格下 bot 的自称名；空 = 沿用官方 `bot.nickname` |
-| `expression` | 空 | 表达方式（怎么说），注入 replyer 的表达段 |
+| `expression` | 空 | 表达方式（怎么说），替换 replyer 请求里的官方表达风格 |
 | `persona` | 空 | 人格约束（我是谁、红线），注入 replyer 的身份段 |
 | `behavior` | 空 | 行为风格（何时说、参与姿态），注入 planner 的行为段 |
 | `duration_minutes` | `0` | 切到该预设且未显式指定时长时的默认持续分钟数；`0` = 一直用 |
@@ -292,37 +292,35 @@ created_at = "2026-09-06T19:00:00+08:00"  # 可选，仅记录
 
 ## 覆盖式注入
 
-覆盖改写本身只动**首条 `SystemMessageItem` 的第一个文本 part**，其余 item/part
-原样透传；此外会按需剔除官方临时说话风格消息、在末尾追加身份提醒或回退块。
+覆盖改写动**首条 `SystemMessageItem` 的第一个文本 part**，以及 user items 里的
+官方表达风格原文，其余 item/part 原样透传；此外在末尾追加身份提醒或回退块。
 两条通道分别处理：
 
 | Hook | 模式/顺序 | 动作 |
 |---|---|---|
-| `maisaka.replyer.before_model_request` | BLOCKING / NORMAL | 剔除官方临时说话风格；改写首条 system 的身份段与表达段为预设 `persona` / `expression`；配置 `persona_name` 且官方昵称可用时追加当前身份提醒 |
-| `maisaka.planner.before_request` | BLOCKING / LATE | 改写首条 system 的行为段为预设 `behavior`；配置 `persona_name` 且官方昵称可用时人格化已知外壳句式，并改写或追加当前身份提醒 |
+| `maisaka.replyer.before_model_request` | BLOCKING / NORMAL | 把 user items 里的官方表达风格原文替换为预设 `expression`；改写首条 system 的身份段为预设 `persona`；配置 `persona_name` 且官方昵称可用时追加当前身份提醒 |
+| `maisaka.planner.before_request` | BLOCKING / LATE | 改写 system 首行的姓名/性格段与行为段为预设 `persona` / `behavior`；配置 `persona_name` 且官方昵称可用时人格化已知外壳句式，并追加当前身份提醒 |
 | `maisaka.replyer.before_request` | BLOCKING / LATE | 保留注册但恒返回 `continue`，不再向 `extra_prompt` 追加内容 |
 
 ### replyer 的锚点与回退
 
-`injectors/system_replace.py` 按宿主 zh-CN 模板的固定句切分：
+`injectors/system_replace.py` 按宿主 1.4.x 的固定文案切分 replyer system：
 
-- 锚点 A：`现在请你读读之前的聊天记录`
-- 锚点 B：`你可以参考【回复信息参考】中的信息`
+- 身份段起点：`你的名字是`（`maisaka_generator_base._build_personality_prompt`）
+- 身份段结束：`在该聊天中的部分背景信息如下，`（注意力块）与
+  `注意力漂移风格：`（漂移块）中较早出现者；两者都没有时到文本末尾
 
-锚点 A 之前的文本被视为官方身份段（名字行 + 人格 + 情绪尾巴），整段重建为
-名字行（拿得到名字时，`你的名字是{名字}。`）+ 预设 `persona`；A 行保留；
-A 行尾到 B 之间的官方 `reply_style` 段替换为预设 `expression`；B 起的群聊/
-私聊注意块、输出格式指令原样保留。
-
-删除锚点之前的文本前会先做健全性检查：前缀包含锚点 B、超过 4000 字符，或非空
-行数超过 60，就判定“不是官方身份段”（例如宿主在锚点前新增了安全规则），
-放弃覆盖并回退追加，绝不静默删除非身份内容（`injectors/system_replace.py:53-106`）。
+身份段整段重建为 `你的名字是{display_name}。` + 预设 `persona`，注意力块与
+漂移块原样保留。删除前先做健全性检查：区段超过 4000 字符，或非空行数超过 60，
+判定“不是官方身份段”，放弃覆盖并回退追加，绝不静默删除非身份内容
+（`injectors/system_replace.py:60-106`）。
 
 ### planner 的锚点与回退
 
-- 行为段从 `{官方昵称}的行为风格：` 开始，到第一个 `\n以上` 结束；这一段替换为
-  预设 `behavior`，`\n以上` 起的收尾句保留。
-- 官方昵称读不到时退回裸标记 `的行为风格：` 定位。
+- 行为段标记：`你的行为风格是：`（默认模板）或 `{官方昵称}的行为风格：`（focus
+  模板）；从标记之后到首个空行为止，整段替换为预设 `behavior`。
+- 预设 `persona` 非空时，「你的名字是」到行为段标记之间的官方姓名与性格段
+  整段重建为 `你的名字是{display_name}。你的性格：{persona}。`。
 - 配置 `persona_name` 且官方昵称至少 2 个字符、且与 `persona_name` 不同时，只
   替换 `PLANNER_SHELL_SENTENCES` 列出的已知外壳句式中的官方昵称；单字昵称不做
   外壳替换，避免误改其它文本。句式外的段落（如安全/合规指令）保持官方昵称。
@@ -339,16 +337,14 @@ A 行尾到 B 之间的官方 `reply_style` 段替换为预设 `expression`；B 
 主人格（没有预设激活）时 system 原样保留；到期、`/mps swap` 切回或脚本
 `ctx.revert()` 后，请求恢复官方原样。插件不修改官方 `bot_config.toml`。
 
-### 官方临时说话风格
+### 官方表达风格替换
 
-预设激活且 `compat.suppress_official_temp_style=true`（默认）时，插件从请求
-items 中整条剔除满足两个条件的 `UserMessageItem`：
-
-1. `strip()` 后以 `你的说话风格可以尝试` 开头；
-2. 整条长度不超过 200 字符。
-
-这样只剔除整条以该前缀开头的短消息；用户引用或复读该文案拼成的长消息不会
-命中（`injectors/preset_blocks.py:70-86`）。
+1.4.x 的 `reply_style` 由宿主渲染进 user 模板的 `{reply_style}` 行，不在
+system 里。预设激活且 `compat.suppress_official_reply_style=true`（默认）时，
+插件读取宿主配置里的 `personality.reply_style` 与
+`personality.multiple_reply_style` 原文，按长度从长到短逐条在 user 文本里做
+字面替换，命中即止（`plugin.py:2208-2250`）。一条都没命中时，表达块改在
+items 末尾追加，保证预设表达仍然生效。
 
 ### 与其它注入类插件的兼容
 
@@ -365,7 +361,7 @@ UI 元数据，在 WebUI 插件配置页修改。字段与默认值如下：
 | 配置项 | 默认 | 说明 |
 |---|---|---|
 | `plugin.enabled` | `true` | 插件总开关。关闭后命令返回“夺舍麦麦插件未启用”，注入与自动替换停止，消息/出站脚本派发提前返回 |
-| `plugin.config_version` | `"1.4.7"` | 配置版本，UI 中隐藏且禁用；代码只接收字段，不做版本校验或迁移 |
+| `plugin.config_version` | `"1.5.0"` | 配置版本，UI 中隐藏且禁用；代码只接收字段，不做版本校验或迁移 |
 | `filter.group_list` | `[]` | 群号名单；空名单不过滤 |
 | `filter.group_list_mode` | `"blacklist"` | `whitelist` = 仅名单内群生效；`blacklist` = 名单内群不生效 |
 | `filter.private_list` | `[]` | 私聊 QQ 号名单；空名单不过滤 |
@@ -387,7 +383,7 @@ UI 元数据，在 WebUI 插件配置页修改。字段与默认值如下：
 | `weights.main` | `0.8` | 主人格在抽取池中的权重；大于 0 才入池 |
 | `weights.presets` | `"{}"` | 预设权重表，JSON 文本；也支持一行一条 `work_mode=1.5`；非正/非有限权重跳过；与 `/mps weight` 合并且命令优先 |
 | `preset.backup_limit` | `5` | 同名覆盖保存与删除时保留的备份数；`0` 表示不裁剪 |
-| `compat.suppress_official_temp_style` | `true` | 预设激活期间剔除官方临时说话风格消息；脚本接管时恒为 `true` |
+| `compat.suppress_official_reply_style` | `true` | 预设激活期间把官方表达风格原文替换为预设表达；脚本接管时恒为 `true` |
 
 补充：
 
@@ -398,7 +394,7 @@ UI 元数据，在 WebUI 插件配置页修改。字段与默认值如下：
   通过 `PresetStore.set_backup_limit()` 立即应用，预设权重表重新解析；其余字段
   按后续读取生效（`plugin.py:593-607`）。
 - **脚本接管**开启后：`swap`、`condition`、`weights` 配置按默认值处理，
-  `script.enabled` 被忽略，`compat.suppress_official_temp_style` 强制为 `true`；
+  `script.enabled` 被忽略，`compat.suppress_official_reply_style` 强制为 `true`；
   `filter` 与 `plugin.enabled` 继续生效；注入方式仍是覆盖式，不受接管影响。
 - 配置页把 `[preset]` 标为“脚本接管时忽略”，但 `preset.backup_limit` 在实现中
   始终读取配置值，接管开启时也不会回落到默认 5（`plugin.py:555,604,694`）。
@@ -529,7 +525,7 @@ def setup(ctx):
 ```
 
 - 接管开启时，`script.enabled` 被忽略，脚本引擎强制启用；`tick` 间隔与自动热重载
-  设置仍然生效；`per_stream` 由脚本参数决定；官方临时风格抑制强制开启。黑白名单、
+  设置仍然生效；`per_stream` 由脚本参数决定；官方表达风格替换强制开启。黑白名单、
   插件总开关仍然生效；注入方式仍是覆盖式。
 - `set_swap_params` 不是原子操作：遇到未知字段或非法值会抛 `ValueError`，但
   之前已处理的合法字段已经写入，不会回滚。用

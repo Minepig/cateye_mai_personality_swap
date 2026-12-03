@@ -26,10 +26,8 @@
   （保证预设仍生效），并在插件日志记 warning。
 - **当前身份说明（v1.4.0 定稿文案；v1.3.8 起引入，原名"身份纠偏尾注"）**：
   预设激活、配置了 `persona_name` 且官方昵称可用时（否则新身份=官方名、无新旧
-  之分，不注入），向模型说明历史里官方名发言是自己的旧身份：replyer 在 items
-  **最末追加**一条"【当前身份提醒】"；planner **改写宿主每轮在 items 末位追加的
-  提醒**（"你需要输出对{官方名}发言的分析…"，由宿主 `chat_loop_service` 构造）
-  为同一文案，找不到该提醒时回退追加。文案（用户定稿）：
+  之分，不注入），向模型说明历史里官方名发言是自己的旧身份：replyer 与 planner
+  都在 items **最末追加**一条"【当前身份提醒】"。文案（用户定稿）：
   > 你现在是{persona_name}。上文中{bot_name}的发言是人格切换前你以旧身份
   > 说过的，你只需要知道那是你过去进行过的发言，适当参考即可；一切以当前的
   > 设定与身份优先。
@@ -38,14 +36,15 @@
   Session 消息、replyer 中为 assistant/带名 user）会被模型误读为"另一个人"或
   "当前仍是旧身份"。该说明既让模型知道那是自己切换前的发言（语气/关系可参考，
   不切断记忆），又锁定当前身份为新人格名。锚点未命中的回退追加路径同样并入。
-- **planner 外壳人格化（v1.3.9 起；v1.4.7 收窄范围）**：宿主 planner 模板把
-  `{bot_name}` 用官方昵称渲染写满外壳（"关注 迷迭香 与用户的对话…""你不是
-  迷迭香 本人…"）。预设配置了 `persona_name` 时，覆盖注入会把这些**已知外壳
-  固定句式**里的官方昵称替换为 persona_name——决策模型眼里的 bot 指称从官方名
-  变人格名（"关注 普瑞赛斯…为 普瑞赛斯 选择动作"）。v1.4.7 起不再对整段 system
-  全文替换：仅 `injectors/system_replace.py` 的 `PLANNER_SHELL_SENTENCES` 列出的
-  句式生效，句式之外的段落（如安全/合规指令里的昵称）保持官方昵称不动；宿主
-  模板改版导致句式未命中时该处外壳保守保持旧名。未配 persona_name → 外壳保持
+- **planner 外壳人格化（v1.3.9 起；v1.4.7 收窄范围，v1.5.0 换句式表）**：宿主
+  planner 模板用官方昵称渲染外壳（默认模板"你的名字是{bot_name}…你的行为风格
+  是：…"，focus 模板"为 {bot_name} 决定下一步行动""不要替 {bot_name} 输出回复
+  正文"）。预设配置了 `persona_name` 时，覆盖注入会把这些**已知外壳固定句式**
+  里的官方昵称替换为 persona_name——决策模型眼里的 bot 指称从官方名变人格名。
+  只替换 `injectors/system_replace.py` 的 `PLANNER_SHELL_SENTENCES` 列出的句式
+  （按 1.4.8 默认与 focus 模板实测文案维护），句式之外的段落（如安全/合规指令
+  里的昵称）保持官方昵称不动；宿主模板改版导致句式未命中时该处外壳保守保持
+  旧名。官方昵称不足 2 个字符时不做外壳替换。未配 persona_name → 外壳保持
   官方昵称（旧行为）。
   replyer 的 identity 名字行自 v1.3.6 起已随 persona_name。
 - 预设从哪来：用户在聊天里发 `/maisave [名称] [时长]` 把当前官方人格保存为预设
@@ -167,7 +166,7 @@ QQ/群加进管理员配置**——写给用户的说明里必须点明这一句
 | `ctx.matches(pattern, mode="contains")` | bool | 对 **`ctx.text`**（当前消息已处理纯文本）做文本匹配。`pattern`：字符串**或列表（任一命中即 True）**。`mode`：`contains`（子串包含，**忽略大小写**）/ `exact`（整串完全一致，忽略首尾空白）/ `regex`（正则 `re.search`）/ `prefix`（前缀）/ `suffix`（后缀）；未知 mode 按 contains 处理；正则写错不抛异常只返回 False。**一致性（v1.3.2 起）**：所有模式先 `strip()` 首尾空白再比较；**空 pattern（空串）一律不命中**（避免 regex/startswith 空串恒真的放大器 bug）。例：`ctx.matches(["上班", "工作"], mode="contains")` |
 | `ctx.message_types` | list[str] | 当前消息包含的段类型（`text` / `emoji` / `image` / `voice` / `file`…），**去重保序**。例：文字+表情消息 → `["text","emoji"]` |
 | `ctx.has_type(t)` | bool | `t in ctx.message_types`；`ctx.has_text` / `ctx.has_emoji` / `ctx.has_image` 是其便捷别名 |
-| `ctx.emoji_emotions()` | list[str] | 当前消息中表情包的情绪标签（**去重保序**）。**双来源自动回退**：① bot 自己发的表情包 → emoji 选择器命中情绪；② 入站（用户）表情包 → 优先按 hash 查宿主索引，**索引未命中自动从段 data 文本解析**（即消息里 `[表情包: 标签1,标签2,…]` 那段，MaiBot 默认每表情最多 5 个标签）。无表情/解析不出 → 空列表。**data 文本解析规则（实测）**：按 `, ，、；;`（半/全角逗号顿号分号）拆分；**ASCII 空格不是分隔符**（`开心 可爱` 会被当单个标签）；`[]{}` 等括符会被剔除但剔除后不再 trim（逗号后空格会残留在标签里）；任意非空文本都会作为单标签返回（不会因"无分隔符"返回空） |
+| `ctx.emoji_emotions()` | list[str] | 当前消息中表情包的情绪标签（**去重保序**）。来源：① 优先按表情 hash 查插件内存索引（`emoji.register.after_build_description` 观察到新标注的表情时写入）；② **索引未命中自动从段 data 文本解析**（即消息里 `[表情包: 标签1,标签2,…]` 那段，MaiBot 默认每表情最多 5 个标签）。bot 自己发出的表情包在 MaiBot 1.4.x 同样带这段 data，走同一条解析路径。无表情/解析不出 → 空列表。**data 文本解析规则（实测）**：按 `, ，、；;`（半/全角逗号顿号分号）拆分；**ASCII 空格不是分隔符**（`开心 可爱` 会被当单个标签）；`[]{}` 等括符会被剔除但剔除后不再 trim（逗号后空格会残留在标签里）；任意非空文本都会作为单标签返回（不会因"无分隔符"返回空） |
 | `ctx.match_emoji(emotions, mode="any")` | bool | 表情情绪匹配。`emotions`：字符串或列表。`mode="any"`：消息中**任一**表情带**任一**给定情绪即 True；`mode="all"`：给定情绪**全部**出现在消息表情情绪中才 True。空列表恒 False；大小写不敏感。例：`ctx.match_emoji(["开心","喜悦"], mode="any")` |
 | `ctx.get_swap_params()` | dict | 当前**生效**替换参数快照。接管模式 = 脚本已设值 + 未设字段默认值；非接管 = 配置只读快照。键见 5.4 表；始终含全部 9 键 |
 | `ctx.segments` | list[dict] | 原始消息段列表，每段 `{"type": "text"\|"emoji"\|"image"\|"voice"\|"at"\|"reply"\|..., "data": ...}`；`message`/`bot_message` 事件可用。**`at` 段**（v1.3.7 起契约化）：`data` 含 `target_user_id`（被 @ 者账号，QQ 号等）/ `target_user_nickname` / `target_user_cardname`（群名片或 null）——要拿"被 @ 者的数字账号"就解析这个 |
@@ -385,7 +384,7 @@ def quiet(ctx):
   抛 `ValueError`，但**前面已处理的合法字段已写入、不会回滚**。因此调用前应先按
   `mps_api.SWAP_PARAM_KEYS` 过滤并保证值合法，或把"全量重置"拆成先逐个设合法值。
 - 接管模式下仍保持默认行为的部分：**注入恒为覆盖式**（system 改写，无通道/
-  兼容模式配置）、官方临时说话风格抑制开启、`preset.backup_limit` 仍按配置值
+  兼容模式配置）、官方表达风格替换开启、`preset.backup_limit` 仍按配置值
   生效（不会回落到默认 5）。
 
 ### 5.5 LLM 调用与结构化参数（均为协程，需 `async def` 处理器）
@@ -496,6 +495,9 @@ def bot_sticker(ctx):
     if ctx.match_emoji("委屈"):
         ctx.revert()
 ```
+
+bot 自己发出的表情包在 MaiBot 1.4.x 会渲染成 `[表情包: 标签…]` 文本段，走同一
+条解析路径；描述为空的表情包解析不出标签。
 
 ### 7.3 每 N 条消息让 LLM 评情绪分，按分数切换
 
@@ -695,8 +697,8 @@ created_at = "2026-09-06T19:00:00+08:00"
 
 ## 10. 已知边界
 
-- 入站表情包的情绪匹配仅覆盖 MaiBot 表情库中已标注的表情包；未入库的
-  `emoji_emotions()` 返回空——MaiBot 收集并标注新表情后索引自动补全。
+- 表情包情绪匹配依赖插件内存索引或段 data 里的 `[表情包: 标签…]` 文本；没有
+  描述的表情包 `emoji_emotions()` 返回空，插件重启后索引需要重新积累。
 - 接管模式下未由脚本设定的参数全部取默认（概率 0 = 没有自动替换），黑白名单
   与插件总开关仍然生效。
 - 命令设置的权重（`/mps weight`）在接管模式下与 `preset_weights` 合并且命令优先。

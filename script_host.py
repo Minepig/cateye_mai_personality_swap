@@ -604,12 +604,14 @@ class ScriptContext:
         """当前消息中表情包对应的情绪标签（去重保序）。
 
         标签来源（按序尝试，保证可靠）：
-        1. 入站表情包优先按 hash 查宿主索引（``emoji.register.after_build_description``
+        1. 优先按 hash 查宿主索引（``emoji.register.after_build_description``
            维护，覆盖已入库表情包）；
         2. 索引未命中时**回退解析表情包段 data 文本**（即消息里 ``[表情包: 标签1,
            标签2,...]`` 的描述内容，按逗号/顿号/分号拆分）——索引缺失/未入库的
-           表情包也能匹配，且与 MaiBot"表情包默认带 5 个关键词"的渲染一致；
-        3. bot 自己发送的表情包再并入 emoji 选择器命中情绪。
+           表情包也能匹配，且与 MaiBot"表情包默认带 5 个关键词"的渲染一致。
+
+        入站消息与 bot 自身消息走同一条路径：1.4.x 的出站表情段自带
+        ``[表情包: 描述]`` 文本，无需额外的选择器钩子补充情绪。
         """
 
         tags: List[str] = []
@@ -627,10 +629,6 @@ class ScriptContext:
             for tag in _parse_emoji_data_tags(str(segment.get("data") or "")):
                 if tag not in tags:
                     tags.append(tag)
-        if self.event == "bot_message":
-            last = self._host.last_bot_emoji_emotion(self.session_id)
-            if last and last not in tags:
-                tags.append(last)
         return tags
 
     def match_emoji(self, emotions: Any, mode: str = "any") -> bool:
@@ -768,10 +766,8 @@ class ScriptHost:
         # 接管模式下的运行时参数（脚本经 ctx.set_swap_params 设定；重载脚本后
         # 由 load 事件重新初始化）
         self.params: Dict[str, Any] = dict(DEFAULT_SWAP_PARAMS)
-        # 表情包情绪：hash → {description, emotions} 索引（来源：emoji 注册/选择钩子）
+        # 表情包情绪：hash → {description, emotions} 索引（来源：emoji 注册钩子）
         self.emoji_index: Dict[str, Dict[str, Any]] = {}
-        # 各聊天流最近一次 bot 发送表情包的情绪（emoji 选择器命中的标签）
-        self.bot_emoji_emotions: Dict[str, Tuple[float, str]] = {}
 
     # ------------------------------------------------------------------
     # 垫片与注册
@@ -818,7 +814,6 @@ class ScriptHost:
         self._errors.clear()
         self.params = dict(DEFAULT_SWAP_PARAMS)
         self.emoji_index.clear()
-        self.bot_emoji_emotions.clear()
         # 卸载 mps_api 垫片：避免同名模块被后续宿主/其它插件误用、或二次 install 覆盖
         if self._shim is not None and sys.modules.get(SHIM_MODULE_NAME) is self._shim:
             sys.modules.pop(SHIM_MODULE_NAME, None)
@@ -1066,9 +1061,8 @@ class ScriptHost:
     def record_emoji_index(self, file_hash: str, description: str, emotions: Any) -> None:
         """登记表情包 hash → 情绪标签索引（emotions 为空时从 description 拆分）。
 
-        同 hash 重复登记时**合并**情绪标签（去重保序）而非覆盖——不同来源
-        （register 描述 vs select 单标签命中）可能给同一 hash 补充不同标签，
-        覆盖会静默丢标签。
+        同 hash 重复登记时**合并**情绪标签（去重保序）而非覆盖，避免同一表情
+        被多次登记时丢标签。
         """
 
         normalized_hash = str(file_hash or "").strip()
@@ -1087,31 +1081,11 @@ class ScriptHost:
             "emotions": merged,
         }
 
-    def record_bot_emoji(self, stream_id: str, emotion: str) -> None:
-        """记录某聊天流最近一次 bot 发送表情包的情绪标签。"""
-
-        normalized_stream = str(stream_id or "").strip()
-        emotion_text = str(emotion or "").strip()
-        if not normalized_stream or not emotion_text:
-            return
-        self.bot_emoji_emotions[normalized_stream] = (time.time(), emotion_text)
-
     def emoji_index_emotions(self, file_hash: str) -> List[str]:
         """查询表情包 hash 对应的情绪标签；未入索引返回空列表。"""
 
         entry = self.emoji_index.get(str(file_hash or "").strip())
         return list(entry.get("emotions", [])) if entry else []
-
-    def last_bot_emoji_emotion(self, session_id: str, ttl_sec: float = 600.0) -> Optional[str]:
-        """查询聊天流最近一次 bot 表情包情绪（超过 TTL 视为无）。"""
-
-        record = self.bot_emoji_emotions.get(str(session_id or "").strip())
-        if not record:
-            return None
-        stamp, emotion = record
-        if time.time() - stamp > ttl_sec:
-            return None
-        return emotion
 
     def describe(self) -> List[str]:
         """生成脚本加载状态文本（快照读取，错误行做路径脱敏）。"""
