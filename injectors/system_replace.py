@@ -13,8 +13,10 @@
 # 表达风格（reply_style）在 1.4.x 已不在 system 里，改由 user 模板的 {reply_style}
 # 占位渲染；插件按宿主配置里的官方风格原文做精确替换（见 plugin.py）。
 #
-# 安全策略：只做文本级替换；锚点未命中返回 None，由调用方回退追加式注入，
-# 因此替换失败不会让人格失效，也不会误删官方内容。
+# 安全策略：优先按宿主配置原文（personality.personality、behavior_style、
+# bot.nickname）定位并替换，不依赖模板措辞；配置原文未命中时退回固定标记
+# 锚点；两者都未命中返回 None，由调用方回退追加式注入，因此替换失败不会让
+# 人格失效，也不会误删官方内容。
 
 from __future__ import annotations
 
@@ -32,6 +34,10 @@ PLANNER_STYLE_MARK = "你的行为风格是："
 PLANNER_STYLE_MARK_NAMED = "的行为风格："
 # planner 首行与正文之间的空行：行为段到此处结束
 PLANNER_BODY_SEP = "\n\n"
+
+# 官方配置值参与字面替换的最小长度：过短的值（例如只有「温柔」两个字）容易
+# 在模板正文里误命中，跳过后由调用方走标记锚点或追加式
+MIN_OFFICIAL_VALUE_CHARS = 8
 
 # 身份段/行为段健全性阈值。被替换的区段整段删除，超过阈值即视为宿主模板结构
 # 变化（例如在身份段前新增了安全规则），返回 None 由调用方回退追加式。
@@ -66,6 +72,61 @@ def _identity_end(text: str, start: int) -> int:
         if (index := text.find(marker, start)) >= 0
     ]
     return min(candidates) if candidates else len(text)
+
+
+def replace_official_values_in_system(
+    text: str,
+    *,
+    official_personality: str = "",
+    preset_persona: str = "",
+    official_behavior: str = "",
+    preset_behavior: str = "",
+    official_name: str = "",
+    preset_name: str = "",
+) -> Optional[str]:
+    """按宿主配置原文替换 system 文本里的官方性格段与行为段。
+
+    匹配目标是宿主从 bot_config 注入的配置值（personality.personality、
+    personality.behavior_style、bot.nickname），模板文件里的文字不参与定位：
+    用户改写 planner/replyer 的 system 模板措辞、切换非 zh-CN 模板后仍能命中，
+    只要模板还在引用对应的占位符。
+
+    名字只替换「你的名字是{nickname}」前缀，模板其它位置出现的昵称不动；focus
+    模板的「{bot_name}的行为风格：」由 personalize_shell 单独处理。短于
+    MIN_OFFICIAL_VALUE_CHARS 的值不参与匹配。全部未命中返回 None。
+    """
+
+    normalized = str(text or "")
+    if not normalized:
+        return None
+
+    pairs = [
+        (str(official_personality or "").strip(), str(preset_persona or "").strip()),
+        (str(official_behavior or "").strip(), str(preset_behavior or "").strip()),
+    ]
+    pairs = [
+        (needle, replacement)
+        for needle, replacement in pairs
+        if needle and replacement and len(needle) >= MIN_OFFICIAL_VALUE_CHARS
+    ]
+    # 长值优先：行为风格与性格文本互相包含时，先替换长串
+    pairs.sort(key=lambda pair: len(pair[0]), reverse=True)
+
+    changed = False
+    for needle, replacement in pairs:
+        if needle in normalized:
+            normalized = normalized.replace(needle, replacement, 1)
+            changed = True
+
+    name = str(official_name or "").strip()
+    new_name = str(preset_name or "").strip()
+    if name and new_name and name != new_name:
+        prefix = f"{REPLYER_IDENTITY_PREFIX}{name}"
+        if prefix in normalized:
+            normalized = normalized.replace(prefix, f"{REPLYER_IDENTITY_PREFIX}{new_name}", 1)
+            changed = True
+
+    return normalized if changed else None
 
 
 def replace_replyer_system_text(
@@ -183,11 +244,11 @@ def replace_planner_system_text(
     shell = str(shell_name or "").strip()
     bot = str(bot_name or "").strip()
     if shell and bot and shell != bot and len(bot) >= 2:
-        replaced = _personalize_shell(replaced, bot, shell)
+        replaced = personalize_shell(replaced, bot, shell)
     return replaced
 
 
-def _personalize_shell(text: str, bot: str, shell: str) -> str:
+def personalize_shell(text: str, bot: str, shell: str) -> str:
     """在 PLANNER_SHELL_SENTENCES 各句式内把官方昵称替换为预设人格名。
 
     对每个句式构造匹配（昵称两侧允许模板渲染产生的空白），命中后仅把命中片段内
@@ -211,7 +272,7 @@ def rewrite_first_system_item(
 
     - 遍历保留全部 items；仅原地改写第一条 SystemMessageItem 的文本 part，
       其余 item/part 原样透传（meta、顺序、replay 关联不变）。
-    - rewriter 返回 None 表示锚点未命中 → 整体返回 None（调用方回退追加）；
+    - rewriter 返回 None 表示未命中官方内容 → 整体返回 None（调用方回退追加）；
     - items 为空 / 无 SystemMessageItem / 无文本 part → 返回 None。
     """
 
@@ -238,7 +299,7 @@ def rewrite_first_system_item(
                     ):
                         new_text = rewriter(part.get("text", ""))
                         if new_text is None:
-                            return None  # 锚点未命中：整体放弃，调用方回退
+                            return None  # 未命中：整体放弃，调用方回退
                         new_parts.append({**part, "text": new_text})
                         inner_changed = True
                     else:

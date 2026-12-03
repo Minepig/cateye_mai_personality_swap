@@ -65,6 +65,8 @@ from .injectors import (
     build_expression_block,
     build_identity_correction_block,
     build_persona_block,
+    personalize_shell,
+    replace_official_values_in_system,
     replace_planner_system_text,
     replace_replyer_system_text,
     replace_text_in_user_items,
@@ -504,7 +506,7 @@ class MaiPersonalitySwapPlugin(MaiBotPlugin):
         self._maips_dir_override: Optional[Path] = None  # 脚本目录覆盖（供无插件目录的环境注入）
         self._bot_name: str = ""  # bot 昵称缓存（替换式注入重建身份段用）
         self._bot_user_id: str = ""  # bot 自身账号缓存（脚本 ctx.bot_user_id / @ 自我识别用）
-        # 覆盖式注入锚点未命中告警：只警告一次/每通道（防刷屏且提示宿主模板可能变更）
+        # 注入定位未命中告警：只警告一次/每通道（防刷屏且提示宿主模板可能变更）
         self._anchor_warned = {"replyer": False, "planner": False}
         # 配置页「预设权重表」解析失败告警：只警告一次（on_config_update 后重置）
         self._weights_parse_warned = False
@@ -514,11 +516,11 @@ class MaiPersonalitySwapPlugin(MaiBotPlugin):
         self._host_admin_cache: Tuple[str, ...] = ()
 
     def _warn_anchor_miss(self, channel: str) -> None:
-        """覆盖式注入锚点未命中时告警一次（每个通道）。
+        """覆盖式注入未命中官方内容时告警一次（每个通道）。
 
-        锚点文案依赖宿主 zh-CN system 模板（见 injectors/system_replace.py）；
-        未命中说明宿主模板措辞/locale 变更，覆盖式已静默退化为追加式——只告警
-        一次，避免每条消息刷屏。
+        注入优先按宿主配置原文定位（personality.personality、behavior_style、
+        bot.nickname），未命中再试模板锚点；两处都未命中说明宿主把官方人格写死
+        在自定义模板里，覆盖式已静默退化为追加式——只告警一次，避免每条消息刷屏。
         """
 
         if self._anchor_warned.get(channel):
@@ -526,10 +528,9 @@ class MaiPersonalitySwapPlugin(MaiBotPlugin):
         self._anchor_warned[channel] = True
         self._log(
             "warning",
-            f"[{channel}] 覆盖式注入锚点未命中，已回退为 items 尾部追加式注入："
-            "官方 system 模板可能已随宿主版本变更（非 zh-CN / 自定义 system / "
-            "模板改版）。覆盖注入将降级为追加式（预设仍生效但可能被模型视为叠加层）；"
-            "请检查 injectors/system_replace.py 的锚点文案是否仍与宿主模板一致。",
+            f"[{channel}] 覆盖式注入未找到官方人格原文，已回退为 items 尾部追加式注入："
+            "宿主模板可能写死了人格文本或已改版。追加式仍让预设生效，但模型会同时"
+            "看到模板中的人格描述；请检查 bot_config 的 personality 配置与模板占位符。",
         )
 
     @staticmethod
@@ -1040,7 +1041,7 @@ class MaiPersonalitySwapPlugin(MaiBotPlugin):
     @HookHandler(
         REPLYER_ITEMS_HOOK,
         name="mps_replyer_items_handler",
-        description="覆盖注入：预设激活时改写请求首条 system 的官方人格段与 user 里的官方表达风格为预设；锚点未命中回退 items 尾部追加；任意模式生效",
+        description="覆盖注入：预设激活时按官方配置原文替换请求首条 system 的官方人格段与 user 里的官方表达风格；配置原文未命中时按模板锚点改写，仍失败回退 items 尾部追加；任意模式生效",
         mode=HookMode.BLOCKING,
         order=HookOrder.NORMAL,
     )
@@ -1055,10 +1056,10 @@ class MaiPersonalitySwapPlugin(MaiBotPlugin):
         """replyer items 通道：把官方人格段与官方表达风格替换为预设（恒生效）。
 
         1.4.x 的请求里，官方人格在 system 首条的身份段（"你的名字是…"），官方
-        表达风格渲染在 user 模板的 {reply_style} 行。预设激活时按宿主的固定标记
-        与官方配置原文分别替换：官方人设从请求里真正消失，模型不再有"原人格 vs
-        注入人格"的冲突。任一锚点未命中（自定义模板/其它 locale/异常）都回退为
-        items 尾部追加，保证人格仍生效、绝不误删官方内容。
+        表达风格渲染在 user 模板的 {reply_style} 行。预设激活时按宿主配置原文
+        （personality.personality、bot.nickname、reply_style）精确替换，用户改写
+        模板措辞后仍能命中；配置原文未命中时退回固定标记锚点，仍失败则追加到
+        items 尾部，保证人格仍生效、绝不误删官方内容。
         """
 
         if not isinstance(items, list):
@@ -1081,16 +1082,28 @@ class MaiPersonalitySwapPlugin(MaiBotPlugin):
                 f"replyer 已替换官方表达风格为预设「{preset.name}」（session={session_id or '未知'}）",
             )
 
-        # ② 官方人格段：改写首条 system 的身份段
-        try:
-            replaced = rewrite_first_system_item(
-                current_items,
-                lambda text: replace_replyer_system_text(
-                    text,
-                    bot_name=self._preset_display_name(preset),
-                    preset_persona=preset.persona,
-                ),
+        # ② 官方人格段：优先按官方配置原文替换，未命中再按模板锚点重建
+        official = await self._official_system_values()
+        display_name = self._preset_display_name(preset)
+
+        def rewrite_system(text: str) -> Optional[str]:
+            by_value = replace_official_values_in_system(
+                text,
+                official_personality=official["personality"],
+                preset_persona=preset.persona,
+                official_name=official["nickname"],
+                preset_name=display_name,
             )
+            if by_value is not None:
+                return by_value
+            return replace_replyer_system_text(
+                text,
+                bot_name=display_name,
+                preset_persona=preset.persona,
+            )
+
+        try:
+            replaced = rewrite_first_system_item(current_items, rewrite_system)
         except Exception as exc:
             self._log("warning", f"replyer 覆盖注入异常，回退追加式：{exc}")
             replaced = None
@@ -1103,14 +1116,14 @@ class MaiPersonalitySwapPlugin(MaiBotPlugin):
                 f"replyer 覆盖 system 身份段为预设「{preset.name}」（session={session_id or '未知'}）",
             )
         else:
-            # 身份段锚点未命中（自定义 system / 非中文模板 / 异常）：回退尾部追加
+            # 两级定位都未命中（自定义 system 写死人格 / 异常）：回退尾部追加
             self._warn_anchor_miss("replyer")
             fallback = assemble_blocks([build_expression_block(preset), build_persona_block(preset)])
             appended = append_text_item(current_items, fallback) if fallback else None
             if appended is not None:
                 current_items = appended
                 changed = True
-                self._log("debug", f"replyer system 覆盖锚点未命中，回退追加式注入预设「{preset.name}」")
+                self._log("debug", f"replyer 未找到官方人格原文，回退追加式注入预设「{preset.name}」")
 
         # ③ 表达块：官方风格未被替换时在末尾补一条，保证表达要求仍然生效
         if not style_replaced and replaced is not None:
@@ -1143,7 +1156,7 @@ class MaiPersonalitySwapPlugin(MaiBotPlugin):
     @HookHandler(
         PLANNER_HOOK,
         name="mps_planner_behavior_inject",
-        description="覆盖注入：预设激活时改写 planner 首条 system 的官方行为风格段为预设；锚点未命中回退 items 尾部追加",
+        description="覆盖注入：预设激活时按官方配置原文替换 planner 首条 system 的官方人格段与行为风格段；配置原文未命中时按模板锚点改写，仍失败回退 items 尾部追加",
         mode=HookMode.BLOCKING,
         order=HookOrder.LATE,
     )
@@ -1156,29 +1169,45 @@ class MaiPersonalitySwapPlugin(MaiBotPlugin):
         session_id: str = "",
         **kwargs: Any,
     ) -> Dict[str, Any]:
-        """planner items 通道：把官方性格段与行为段替换为预设（恒生效）。
+        """planner items 通道：把官方人格段与行为段替换为预设（恒生效）。
 
-        1.4.x 的 planner system 首行是"你的名字是{bot_name}…你的性格：…你的行为
-        风格是：…"。预设激活时按宿主固定标记重建姓名/性格段与行为段，planner
-        决策依据的新人设直接进入 system，不再是尾部一条易被忽略的追加消息。
-        锚点未命中回退为 items 尾部追加。
+        1.4.x 的 planner system 首行渲染了官方昵称、性格与行为风格。预设激活时
+        按配置原文替换这三段，用户改写模板措辞或切换 locale 后仍能命中；配置
+        原文未命中时退回固定标记锚点，仍失败则回退为 items 尾部追加。
         """
 
         preset = await self._active_preset_for_stream(session_id)
         if preset is None or not isinstance(items, list):
             return {"action": "continue"}
 
-        try:
-            replaced = rewrite_first_system_item(
-                items,
-                lambda text: replace_planner_system_text(
+        official = await self._official_system_values()
+
+        def rewrite_system(text: str) -> Optional[str]:
+            by_value = replace_official_values_in_system(
+                text,
+                official_personality=official["personality"],
+                preset_persona=preset.persona,
+                official_behavior=official["behavior_style"],
+                preset_behavior=preset.behavior,
+                official_name=official["nickname"],
+                preset_name=self._preset_display_name(preset),
+            )
+            if by_value is None:
+                return replace_planner_system_text(
                     text,
-                    bot_name=self._bot_name,
+                    bot_name=official["nickname"],
                     preset_persona=preset.persona,
                     preset_behavior=preset.behavior,
                     shell_name=preset.persona_name,
-                ),
-            )
+                )
+            shell = str(preset.persona_name or "").strip()
+            bot = official["nickname"]
+            if shell and bot and shell != bot and len(bot) >= 2:
+                by_value = personalize_shell(by_value, bot, shell)
+            return by_value
+
+        try:
+            replaced = rewrite_first_system_item(items, rewrite_system)
         except Exception as exc:
             self._log("warning", f"planner 覆盖注入异常，回退追加式：{exc}")
             replaced = None
@@ -1190,7 +1219,7 @@ class MaiPersonalitySwapPlugin(MaiBotPlugin):
                 f"planner 覆盖 system 人格/行为段为预设「{preset.name}」（session={session_id or '未知'}）",
             )
         else:
-            # 锚点未命中 → 回退 items 尾部追加行为块
+            # 两级定位都未命中 → 回退 items 尾部追加行为块
             self._warn_anchor_miss("planner")
             block = build_behavior_block(preset)
             appended = append_text_item(items, block) if block else None
@@ -2204,6 +2233,20 @@ class MaiPersonalitySwapPlugin(MaiBotPlugin):
         if isinstance(value, dict) and "value" in value and "success" in value:
             value = value.get("value")
         return value
+
+    async def _official_system_values(self) -> Dict[str, str]:
+        """官方会渲染进 system 的性格、行为风格与昵称原文（按值替换用）。
+
+        宿主渲染模板前对这些配置做了 strip（chat_loop_service.py:851-867），
+        这里按同样方式取值，保证与请求文本逐字一致。
+        """
+
+        nickname = self._bot_name or (await self._read_official("bot.nickname")).strip()
+        return {
+            "nickname": nickname,
+            "personality": (await self._read_official("personality.personality")).strip(),
+            "behavior_style": (await self._read_official("personality.behavior_style")).strip(),
+        }
 
     async def _official_reply_style_texts(self) -> List[str]:
         """官方当前可能渲染进请求的表达风格原文（单条风格与多条风格池）。"""

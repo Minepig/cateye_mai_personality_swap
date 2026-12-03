@@ -19,6 +19,8 @@ from .preset_blocks import (
     preset_item_texts,
 )
 from .system_replace import (
+    personalize_shell,
+    replace_official_values_in_system,
     replace_planner_system_text,
     replace_replyer_system_text,
     rewrite_first_system_item,
@@ -37,7 +39,9 @@ __all__ = [
     "build_identity_correction_block",
     "build_persona_block",
     "build_user_message_snapshot",
+    "personalize_shell",
     "preset_item_texts",
+    "replace_official_values_in_system",
     "replace_planner_system_text",
     "replace_replyer_system_text",
     "replace_text_in_user_items",

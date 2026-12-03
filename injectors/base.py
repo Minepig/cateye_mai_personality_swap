@@ -6,7 +6,7 @@
 #
 # 注入分两条通道：
 #   1. 替换式：锚点命中时原地改写官方段落（system 身份段 / user 里的官方风格原文）；
-#   2. 追加式：锚点未命中时在 items 末尾追加一条 UserMessageItem，保证人格仍然生效。
+#   2. 追加式：两级定位都未命中时在 items 末尾追加一条 UserMessageItem，保证人格仍然生效。
 
 from __future__ import annotations
 

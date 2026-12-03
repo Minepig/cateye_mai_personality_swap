@@ -14,15 +14,19 @@ MaiBot 1.4.0 起该 Hook 不再注册（表情附件改由语义匹配生成，�
 `last_bot_emoji_emotion`；`ctx.emoji_emotions()` 保留 hash 索引与段 data 文本
 两条来源，bot 自己发的表情包在 1.4.x 同样带 data 文本，匹配不受影响。
 
-### 变更：覆盖式注入按 MaiBot 1.4.x 的提示结构重建锚点
+### 变更：覆盖式注入改为按官方配置原文定位
 
-`replyer` system 简化为「你的名字是…\n{性格}\n{注意力块}\n{漂移块}」，旧锚点
-`现在请你读读之前的聊天记录` / `你可以参考【回复信息参考】中的信息` 已不存在；
-`planner` system 首行改为「你的名字是…你的性格：…你的行为风格是：…」，
-focus 模板写作「{bot_name}的行为风格：」。现按这些固定标记切分：
+1.4.x 的 replyer system 是「你的名字是…\n{性格}\n{注意力块}\n{漂移块}」，
+planner system 首行渲染「你的名字是…你的性格：…你的行为风格是：…」。宿主
+`prompts/` 下的 system 模板允许用户改写，只靠模板文字定位会在改措辞、切换
+locale 后失效。现改为两级定位：
 
-- replyer 身份段从 `你的名字是` 到注意力块/漂移块前缀，整段重建；
-- planner 重建首行姓名与性格段，行为段到首个空行结束；
+- 第一级按配置原文替换：`personality.personality` → 预设 `persona`，
+  `personality.behavior_style` → 预设 `behavior`，`你的名字是{bot.nickname}`
+  → `你的名字是{display_name}`；值短于 8 个字符时不参与匹配；
+- 第二级退回模板锚点：replyer 身份段从 `你的名字是` 到注意力块/漂移块前缀，
+  planner 行为段从 `你的行为风格是：` / `{bot_name}的行为风格：` 到首个空行；
+- 两级都未命中时回退 items 尾部追加；
 - 官方表达风格改为按 `personality.reply_style` /
   `personality.multiple_reply_style` 原文在 user 文本里精确替换，配置项
   `compat.suppress_official_temp_style` 更名

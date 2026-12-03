@@ -4,7 +4,8 @@
 `[personality]` 三项（`personality` / `reply_style` / `behavior_style`）保存成
 TOML 预设，再按聊天流手动切换，或按条件、概率、权重自动切换。预设激活期间，
 插件在 LLM 请求前分别改写 replyer / planner 首条 system 消息里的官方人格、
-表达、行为段为预设内容；锚点未命中时回退为 items 尾部追加。切换状态落盘，
+表达、行为段为预设内容；定位优先用宿主配置原文（用户改写 system 模板措辞后
+仍有效），未命中时退回模板锚点，再未命中则回退为 items 尾部追加。切换状态落盘，
 重启后仍然有效。
 
 适合想给不同群或私聊配置不同人格的 MaiBot 使用者，也适合用 Python 脚本自定义
@@ -37,8 +38,10 @@ TOML 预设，再按聊天流手动切换，或按条件、概率、权重自动
 - **聊天流**：群聊或私聊。默认每个聊天流有独立状态（`swap.per_stream=true`），
   状态键是群号或 QQ 号；关闭后手动命令与脚本默认使用全局 `main` 状态，自动替换
   在该模式下不会生效（见「自动切换」）。
-- **覆盖式注入**：改写请求首条 system 消息中的官方人格/表达/行为段，而不是
-  在 system 之外追加一层。锚点未命中时回退为 items 尾部追加，保证预设仍生效。
+- **覆盖式注入**：改写请求首条 system 消息中的官方人格/表达/行为段，使官方
+  人设从请求中消失。定位优先用宿主配置原文（`personality.personality`、
+  `behavior_style`、`bot.nickname`），用户改写 system 模板措辞后仍能命中；
+  配置原文未命中时退回模板锚点，再未命中则回退为 items 尾部追加，保证预设仍生效。
 - **两种“时长”**：预设文件里的 `duration_minutes` 是“将来切到它时的默认持续
   时长”；单次切换还可以显式指定时长。预设文件本身永不过期，随时可以再切。
 
@@ -298,41 +301,50 @@ created_at = "2026-09-06T19:00:00+08:00"  # 可选，仅记录
 
 | Hook | 模式/顺序 | 动作 |
 |---|---|---|
-| `maisaka.replyer.before_model_request` | BLOCKING / NORMAL | 把 user items 里的官方表达风格原文替换为预设 `expression`；改写首条 system 的身份段为预设 `persona`；配置 `persona_name` 且官方昵称可用时追加当前身份提醒 |
-| `maisaka.planner.before_request` | BLOCKING / LATE | 改写 system 首行的姓名/性格段与行为段为预设 `persona` / `behavior`；配置 `persona_name` 且官方昵称可用时人格化已知外壳句式，并追加当前身份提醒 |
+| `maisaka.replyer.before_model_request` | BLOCKING / NORMAL | 把 user items 里的官方表达风格原文替换为预设 `expression`；按配置原文替换首条 system 的身份段（未命中退回模板锚点）；配置 `persona_name` 且官方昵称可用时追加当前身份提醒 |
+| `maisaka.planner.before_request` | BLOCKING / LATE | 按配置原文替换 system 首行的姓名/性格段与行为段（未命中退回模板锚点）；配置 `persona_name` 且官方昵称可用时人格化已知外壳句式，并追加当前身份提醒 |
 | `maisaka.replyer.before_request` | BLOCKING / LATE | 保留注册但恒返回 `continue`，不再向 `extra_prompt` 追加内容 |
 
-### replyer 的锚点与回退
+### replyer 的定位与回退
 
-`injectors/system_replace.py` 按宿主 1.4.x 的固定文案切分 replyer system：
+定位分两级，`plugin.py` 的 replyer 钩子依次尝试：
 
-- 身份段起点：`你的名字是`（`maisaka_generator_base._build_personality_prompt`）
-- 身份段结束：`在该聊天中的部分背景信息如下，`（注意力块）与
-  `注意力漂移风格：`（漂移块）中较早出现者；两者都没有时到文本末尾
+1. 按官方配置原文替换（`injectors/system_replace.py` 的
+   `replace_official_values_in_system`）：把 `personality.personality` 的原文
+   换成预设 `persona`，把 `你的名字是{bot.nickname}` 换成
+   `你的名字是{display_name}`。模板文件里的文字不参与匹配，用户改写
+   `reply_group_system.prompt` 的措辞或切换 locale 后仍能命中，只要模板还在
+   引用 `{identity}` 占位。配置原文短于 8 个字符时不参与匹配，避免在模板正文
+   里误命中。
+2. 配置原文未命中时退回模板锚点（`replace_replyer_system_text`）：身份段起点
+   `你的名字是`，终点为 `在该聊天中的部分背景信息如下，`（注意力块）与
+   `注意力漂移风格：`（漂移块）中较早出现者；两者都没有时到文本末尾。身份段
+   整段重建为 `你的名字是{display_name}。` + 预设 `persona`，注意力块与漂移块
+   原样保留。删除前做健全性检查：区段超过 4000 字符或非空行数超过 60 时放弃
+   覆盖。
 
-身份段整段重建为 `你的名字是{display_name}。` + 预设 `persona`，注意力块与
-漂移块原样保留。删除前先做健全性检查：区段超过 4000 字符，或非空行数超过 60，
-判定“不是官方身份段”，放弃覆盖并回退追加，绝不静默删除非身份内容
-（`injectors/system_replace.py:60-106`）。
+### planner 的定位与回退
 
-### planner 的锚点与回退
+1. 按官方配置原文替换：把 `personality.personality` 换成预设 `persona`，
+   `personality.behavior_style` 换成预设 `behavior`，`你的名字是{bot.nickname}`
+   换成 `你的名字是{display_name}`。模板里「你的性格：」「你的行为风格是：」
+   这些标签原样保留，用户改写成其它措辞后替换仍然生效。
+2. 配置原文未命中时退回模板锚点（`replace_planner_system_text`）：行为段标记
+   `你的行为风格是：`（默认模板）或 `{官方昵称}的行为风格：`（focus 模板），
+   标记之后到首个空行为行为段，整段替换为预设 `behavior`；预设 `persona` 非空
+   时把「你的名字是」到行为段标记之间的官方姓名与性格段整段重建。
+3. 外壳人格化在两级都完成后进行：配置 `persona_name` 且官方昵称至少 2 个
+   字符、与 `persona_name` 不同时，只替换 `PLANNER_SHELL_SENTENCES` 列出的
+   已知外壳句式中的官方昵称；句式未命中时该处保持官方昵称。
 
-- 行为段标记：`你的行为风格是：`（默认模板）或 `{官方昵称}的行为风格：`（focus
-  模板）；从标记之后到首个空行为止，整段替换为预设 `behavior`。
-- 预设 `persona` 非空时，「你的名字是」到行为段标记之间的官方姓名与性格段
-  整段重建为 `你的名字是{display_name}。你的性格：{persona}。`。
-- 配置 `persona_name` 且官方昵称至少 2 个字符、且与 `persona_name` 不同时，只
-  替换 `PLANNER_SHELL_SENTENCES` 列出的已知外壳句式中的官方昵称；单字昵称不做
-  外壳替换，避免误改其它文本。句式外的段落（如安全/合规指令）保持官方昵称。
-- 宿主模板改版导致句式未命中时，该处外壳保持官方昵称，行为段替换不受影响。
+### 定位全部未命中时
 
-### 锚点未命中时
-
-任一通道的锚点缺失、结构不符或改写异常，都会回退为在 items 末尾追加一条
-`UserMessageItem`，内容由「表达方式要求」「人格约束」「行为风格提示」「当前身份
-提醒」等块拼成。追加项的 `item_id` 为 `mps-<uuid>`，`logical_turn_id` 继承
-末条消息。这样即使宿主模板变化，预设仍然生效；插件日志会为每个通道记录一次
-“覆盖式注入锚点未命中，已回退为 items 尾部追加式注入”的 warning。
+两级定位都没找到官方人格内容、结构不符或改写异常时，回退为在 items 末尾追加
+一条 `UserMessageItem`，内容由「表达方式要求」「人格约束」「行为风格提示」
+「当前身份提醒」等块拼成。追加项的 `item_id` 为 `mps-<uuid>`，`logical_turn_id`
+继承末条消息。这样即使宿主模板写死了人格文本，预设仍然生效；插件日志会为每个
+通道记录一次“覆盖式注入未找到官方人格原文，已回退为 items 尾部追加式注入”的
+warning。
 
 主人格（没有预设激活）时 system 原样保留；到期、`/mps swap` 切回或脚本
 `ctx.revert()` 后，请求恢复官方原样。插件不修改官方 `bot_config.toml`。
@@ -343,15 +355,16 @@ created_at = "2026-09-06T19:00:00+08:00"  # 可选，仅记录
 system 里。预设激活且 `compat.suppress_official_reply_style=true`（默认）时，
 插件读取宿主配置里的 `personality.reply_style` 与
 `personality.multiple_reply_style` 原文，按长度从长到短逐条在 user 文本里做
-字面替换，命中即止（`plugin.py:2208-2250`）。一条都没命中时，表达块改在
-items 末尾追加，保证预设表达仍然生效。
+字面替换，命中即止（`plugin.py` 的 `_replace_official_reply_style`）。替换
+依据是配置原文，与模板措辞无关，只要模板保留 `{reply_style}` 占位。一条都没
+命中时，表达块改在 items 末尾追加，保证预设表达仍然生效。
 
 ### 与其它注入类插件的兼容
 
 插件不占用 replyer 的 `extra_prompt`，人格注入统一在
 `before_model_request` / planner `before_request` 中改写首条 system。因此与使用
 `extra_prompt` 协作式追加的插件互不覆盖；如果其它插件也改写了 system，导致
-本插件锚点未命中，会自动回退为 items 尾部追加。
+本插件两级定位都未命中，会自动回退为 items 尾部追加。
 
 ## 配置
 
@@ -561,10 +574,10 @@ def setup(ctx):
 第一次部署可以按这个顺序检查：`/mps script list`（脚本已加载、无错误）→
 `/mps list`（预设可见）→ `/mps status`（状态正常）→ `/mps debug true` →
 `maips检查`。注入是否生效还可以看插件日志：执行 `/mps swap` 后让 bot 回复一次，
-应出现 `replyer 覆盖 system 人格段为预设「…」` 和
-`planner 覆盖 system 行为段为预设「…」`；出现
-`锚点未命中，已回退为 items 尾部追加式注入` 时，说明宿主 system 模板与锚点
-不匹配，预设仍会以追加方式生效。
+应出现 `replyer 覆盖 system 身份段为预设「…」` 和
+`planner 覆盖 system 人格/行为段为预设「…」`；出现
+`未找到官方人格原文，已回退为 items 尾部追加式注入` 时，说明宿主模板没有
+引用人格占位符，预设仍会以追加方式生效。
 
 常见现象：
 
@@ -573,7 +586,7 @@ def setup(ctx):
 | 管理命令回“仅限 bot 管理员使用” | 把群号填入管理员群列表，或把 QQ 号填入管理员 QQ 列表；插件与宿主管理员名单都空时只有本地控制台可用 |
 | `/mps script list` 显示错误 | 脚本语法或运行期错误；按摘要修复后 `/mps script reload` |
 | `/mps swap` 提示预设不存在 | 预设名拼错、文件未放入数据目录，或 TOML 解析失败；用 `/mps list` 核对名称，并检查文件内容 |
-| bot 把预设当“注入”拒绝 | 检查日志是否出现“锚点未命中”回退；回退路径仍生效，但模型可能把它当叠加提示 |
+| bot 把预设当“注入”拒绝 | 检查日志是否出现“未找到官方人格原文”回退；回退路径仍生效，但模型可能把它当叠加提示 |
 
 ### 安全边界
 
@@ -652,7 +665,7 @@ AI 侧的完整交付要求（预设字段、脚本触发方式、验证清单�
 ## 兼容、许可与仓库
 
 - 与其它使用 `extra_prompt` 协作式追加的注入插件互不占用；system 被其它插件
-  改写导致锚点未命中时，回退为 items 尾部追加。
+  改写导致配置原文与模板锚点都未命中时，回退为 items 尾部追加。
 - 插件不修改官方 `bot_config.toml`，也不注册 LLM 工具；切回主人格或预设到期后，
   请求恢复官方原样。
 - 许可证：MIT。仓库：<https://github.com/cateyemizuki/cateye_mai_personality_swap>。
