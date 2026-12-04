@@ -60,12 +60,12 @@ from pydantic import field_validator
 from .admin_util import collect_admins, plain_id
 from .injectors import (
     append_text_item,
-    assemble_blocks,
     build_behavior_block,
     build_expression_block,
     build_identity_correction_block,
-    build_persona_block,
     personalize_shell,
+    prepend_to_first_system_text,
+    preset_item_texts,
     replace_official_values_in_system,
     replace_planner_system_text,
     replace_replyer_system_text,
@@ -1048,6 +1048,17 @@ class MaiPersonalitySwapPlugin(MaiBotPlugin):
         del session_id
         return {"action": "continue"}
 
+    def _apply_system_prefix(self, items: List[Any], preset: PersonaPreset, prefix: str) -> List[Any]:
+        """把预设的系统提示词前缀拼到首条 system 文本最前面（前缀为空时不插入）。"""
+
+        if not str(prefix or "").strip():
+            return items
+        updated = prepend_to_first_system_text(items, prefix)
+        if updated is None:
+            self._log("debug", f"预设「{preset.name}」系统前缀未插入：请求里没有可改写的 system 文本")
+            return items
+        return updated
+
     @HookHandler(
         REPLYER_ITEMS_HOOK,
         name="mps_replyer_items_handler",
@@ -1128,7 +1139,7 @@ class MaiPersonalitySwapPlugin(MaiBotPlugin):
         else:
             # 两级定位都未命中（自定义 system 写死人格 / 异常）：回退尾部追加
             self._warn_anchor_miss("replyer")
-            fallback = assemble_blocks([build_expression_block(preset), build_persona_block(preset)])
+            fallback = preset_item_texts(preset)
             appended = append_text_item(current_items, fallback) if fallback else None
             if appended is not None:
                 current_items = appended
@@ -1149,6 +1160,9 @@ class MaiPersonalitySwapPlugin(MaiBotPlugin):
         if appended is not None:
             current_items = appended
             changed = True
+
+        # ⑤ 系统前缀：整段 system 最前面插入预设自定义段落
+        current_items = self._apply_system_prefix(current_items, preset, preset.replyer_system_prefix)
 
         if not changed:
             return {"action": "continue"}
@@ -1243,6 +1257,9 @@ class MaiPersonalitySwapPlugin(MaiBotPlugin):
         appended = append_text_item(final_items, correction) if correction else None
         if appended is not None:
             final_items = appended
+
+        # 系统前缀：整段 system 最前面插入预设自定义段落
+        final_items = self._apply_system_prefix(final_items, preset, preset.planner_system_prefix)
 
         return {
             "action": "continue",

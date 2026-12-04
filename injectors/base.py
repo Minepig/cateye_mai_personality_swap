@@ -160,3 +160,38 @@ def _sanitize_text(text: str) -> str:
         ch for ch in str(text or "") if ch in (NEWLINE, "\t") or ord(ch) >= 32
     )
     return _collapse_blank_runs(cleaned)
+
+
+def prepend_to_first_system_text(items: List[Any], prefix: str) -> Optional[List[Any]]:
+    """把 prefix 拼接到首条 SystemMessageItem 的首个文本 part 最前面。
+
+    - 前缀经 _sanitize_text 清洗，清洗后为空返回 None（调用方按原 items 继续）；
+    - 前缀与原正文之间留一个空行，正文为空时只保留前缀；
+    - 只动首条 SystemMessageItem 的首个文本 part，其余 item/part 原样透传；
+    - items 非法 / 无 SystemMessageItem / 无文本 part → 返回 None。
+    """
+
+    body = _sanitize_text(prefix).strip()
+    if not body or not isinstance(items, list):
+        return None
+    for index, raw in enumerate(items):
+        if not isinstance(raw, dict) or raw.get("item_type") != "SystemMessageItem":
+            continue
+        parts = raw.get("parts")
+        if not isinstance(parts, list):
+            return None
+        for part_index, part in enumerate(parts):
+            if (
+                isinstance(part, dict)
+                and part.get("type") == "text"
+                and isinstance(part.get("text"), str)
+            ):
+                original = part["text"]
+                text = f"{body}\n\n{original}" if original.strip() else body
+                new_parts = list(parts)
+                new_parts[part_index] = {**part, "text": text}
+                out = list(items)
+                out[index] = {**raw, "parts": new_parts}
+                return out
+        return None
+    return None

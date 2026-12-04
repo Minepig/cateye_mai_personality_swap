@@ -5,6 +5,7 @@ from .base import (
     append_text_item,
     assemble_blocks,
     build_user_message_snapshot,
+    prepend_to_first_system_text,
     replace_text_in_user_items,
 )
 from .preset_blocks import (
@@ -40,6 +41,7 @@ __all__ = [
     "build_persona_block",
     "build_user_message_snapshot",
     "personalize_shell",
+    "prepend_to_first_system_text",
     "preset_item_texts",
     "replace_official_values_in_system",
     "replace_planner_system_text",

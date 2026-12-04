@@ -35,7 +35,7 @@ TOML 预设，再按聊天流手动切换，或按条件、概率、权重自动
 - **主人格**：官方 `bot_config.toml` 的 `[personality]` 三项。没有预设激活时，
   插件不改写任何请求，bot 完全按官方配置表现。
 - **预设**：一份 TOML 文件，包含表达方式、人格约束、行为风格，以及可选的
-  `persona_name` 和默认切换时长。预设被激活到某个聊天流后，才参与注入。
+  `persona_name`、系统提示词前缀和默认切换时长。预设被激活到某个聊天流后，才参与注入。
 - **聊天流**：群聊或私聊。默认每个聊天流有独立状态（`swap.per_stream=true`），
   状态键是群号或 QQ 号；关闭后手动命令与脚本默认使用全局 `main` 状态，自动替换
   在该模式下不会生效（见「自动切换」）。
@@ -131,6 +131,8 @@ persona_name = "小林"            # 可选：该人格下 bot 的自称
 expression = """说话简短、直接，先给结论再补一句理由。"""
 persona = """你是专注工作的助手。不闲聊，不编造事实。"""
 behavior = """优先处理任务相关话题；与工作无关的闲聊简短回应。"""
+replyer_system_prefix = """当前处于工作模式，回复保持简洁。"""
+planner_system_prefix = """当前处于工作模式，优先安排任务相关话题。"""
 duration_minutes = 0            # 0 = 一直用；>0 = 切到它后默认持续 N 分钟
 created_at = "2026-09-06T19:00:00+08:00"  # 可选，仅记录
 ```
@@ -142,6 +144,8 @@ created_at = "2026-09-06T19:00:00+08:00"  # 可选，仅记录
 | `expression` | 空 | 表达方式（怎么说），替换 replyer 请求里的官方表达风格 |
 | `persona` | 空 | 人格约束（我是谁、红线），注入 replyer 的身份段 |
 | `behavior` | 空 | 行为风格（何时说、参与姿态），注入 planner 的行为段 |
+| `replyer_system_prefix` | 空 | 回复侧系统前缀，拼在 replyer 请求首条 system 文本最前面 |
+| `planner_system_prefix` | 空 | 规划侧系统前缀，拼在 planner 请求首条 system 文本最前面 |
 | `duration_minutes` | `0` | 切到该预设且未显式指定时长时的默认持续分钟数；`0` = 一直用 |
 | `created_at` | 空 | 创建时间，仅作记录；`/maisave` 会写入 ISO 时间 |
 
@@ -159,6 +163,10 @@ created_at = "2026-09-06T19:00:00+08:00"  # 可选，仅记录
     “你需要输出对…”提醒改写为同一文案；找不到该提醒时回退追加。
   - 该提醒需要 `persona_name` 和官方昵称同时非空才会注入。官方昵称读不到时，
     replyer 名字行仍用 `persona_name`，但身份提醒不注入。
+- `replyer_system_prefix` / `planner_system_prefix` 拼在对应通道请求首条 system
+  文本的最前面，与原文之间留一个空行，原文一字不改。只改第一条
+  `SystemMessageItem` 的第一个文本 part；请求里没有系统文本时不插入。留空表示
+  不插入，主人格始终不插入。
 - `duration_minutes` 只影响“这次切到它后持续多久”，不会让预设文件过期。
   显式时长（`/mps swap work_mode 120` 或脚本 `duration_minutes=120`）优先于
   文件值；`0` 表示永久，不自动恢复。
@@ -305,8 +313,8 @@ created_at = "2026-09-06T19:00:00+08:00"  # 可选，仅记录
 
 | Hook | 模式/顺序 | 动作 |
 |---|---|---|
-| `maisaka.replyer.before_model_request` | BLOCKING / NORMAL | 把 user items 里的官方表达风格原文替换为预设 `expression`；按配置原文替换首条 system 的身份段（未命中退回模板锚点）；配置 `persona_name` 且官方昵称可用时追加当前身份提醒 |
-| `maisaka.planner.before_request` | BLOCKING / LATE | 按配置原文替换 system 首行的姓名/性格段与行为段（未命中退回模板锚点）；配置 `persona_name` 且官方昵称可用时人格化已知外壳句式，并追加当前身份提醒 |
+| `maisaka.replyer.before_model_request` | BLOCKING / NORMAL | 把 user items 里的官方表达风格原文替换为预设 `expression`；按配置原文替换首条 system 的身份段（未命中退回模板锚点）；配置 `persona_name` 且官方昵称可用时追加当前身份提醒；把预设 `replyer_system_prefix` 拼到首条 system 文本最前面 |
+| `maisaka.planner.before_request` | BLOCKING / LATE | 按配置原文替换 system 首行的姓名/性格段与行为段（未命中退回模板锚点）；配置 `persona_name` 且官方昵称可用时人格化已知外壳句式，并追加当前身份提醒；把预设 `planner_system_prefix` 拼到首条 system 文本最前面 |
 | `maisaka.replyer.before_request` | BLOCKING / LATE | 保留注册但恒返回 `continue`，不再向 `extra_prompt` 追加内容 |
 
 ### replyer 的定位与回退
@@ -352,6 +360,13 @@ warning。
 
 主人格（没有预设激活）时 system 原样保留；到期、`/mps swap` 切回或脚本
 `ctx.revert()` 后，请求恢复官方原样。插件不修改官方 `bot_config.toml`。
+
+### 系统前缀
+
+预设的 `replyer_system_prefix` / `planner_system_prefix` 在上面这些改写与回退
+之后执行：拼在请求首条 system 文本的最前面，与原文之间留一个空行。只改第一条
+`SystemMessageItem` 的第一个文本 part，其余 item 与 part 原样透传。请求里没有
+可改写的系统文本时不插入，插件写一条 debug 日志。前缀留空表示不插入。
 
 ### 官方表达风格替换
 

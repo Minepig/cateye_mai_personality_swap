@@ -43,6 +43,8 @@ class PersonaPreset:
         expression: 注入表达（怎么说）。
         persona: 人格约束（我是谁/红线）。
         behavior: 行为风格（何时说/参与姿态，注入 planner）。
+        replyer_system_prefix: 回复模型系统提示词最前面的自定义段落（空=不插入）。
+        planner_system_prefix: 规划模型系统提示词最前面的自定义段落（空=不插入）。
         duration_minutes: 生效时长（分钟）；0 表示一直替换。
         created_at: 创建时间（ISO 字符串，仅作记录）。
     """
@@ -52,6 +54,8 @@ class PersonaPreset:
     expression: str = ""
     persona: str = ""
     behavior: str = ""
+    replyer_system_prefix: str = ""
+    planner_system_prefix: str = ""
     duration_minutes: int = 0
     created_at: str = ""
 
@@ -67,6 +71,12 @@ class PersonaPreset:
         lines.append(self.persona.strip() or "（空）")
         lines.append("— 行为风格 —")
         lines.append(self.behavior.strip() or "（空）")
+        if str(self.replyer_system_prefix or "").strip():
+            lines.append("— 回复系统前缀 —")
+            lines.append(self.replyer_system_prefix.strip())
+        if str(self.planner_system_prefix or "").strip():
+            lines.append("— 规划系统前缀 —")
+            lines.append(self.planner_system_prefix.strip())
         return lines
 
 
@@ -160,6 +170,8 @@ class PresetStore:
             expression=str(raw.get("expression") or ""),
             persona=str(raw.get("persona") or ""),
             behavior=str(raw.get("behavior") or ""),
+            replyer_system_prefix=str(raw.get("replyer_system_prefix") or ""),
+            planner_system_prefix=str(raw.get("planner_system_prefix") or ""),
             duration_minutes=_to_int(raw.get("duration_minutes"), 0),
             created_at=str(raw.get("created_at") or ""),
         )
@@ -180,6 +192,10 @@ class PresetStore:
         doc["expression"] = tomlkit.string(preset.expression, multiline=True)
         doc["persona"] = tomlkit.string(preset.persona, multiline=True)
         doc["behavior"] = tomlkit.string(preset.behavior, multiline=True)
+        if str(preset.replyer_system_prefix or "").strip():
+            doc["replyer_system_prefix"] = tomlkit.string(preset.replyer_system_prefix, multiline=True)
+        if str(preset.planner_system_prefix or "").strip():
+            doc["planner_system_prefix"] = tomlkit.string(preset.planner_system_prefix, multiline=True)
         doc["duration_minutes"] = int(preset.duration_minutes)
         doc["created_at"] = preset.created_at or datetime.now().astimezone().isoformat()
         self._atomic_write_text(path, tomlkit.dumps(doc))

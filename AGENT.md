@@ -710,6 +710,8 @@ persona_name = "工作狂小林"   # 可选：该人格下 bot 的自称名（�
 expression = """说话简短利落。"""
 persona = """你是专注工作的助手。"""
 behavior = """优先处理任务相关话题。"""
+replyer_system_prefix = """当前处于工作模式，回复保持简洁。"""
+planner_system_prefix = """当前处于工作模式，优先安排任务相关话题。"""
 duration_minutes = 0
 created_at = "2026-09-06T19:00:00+08:00"
 ```
@@ -722,6 +724,10 @@ created_at = "2026-09-06T19:00:00+08:00"
   "当前身份说明"尾注/提醒也会使用它（v1.4.0，"你现在是{persona_name}…"，见第 1
   节注入说明）。缺省/空串 = 沿用官方 `bot.nickname`（上述人格化全部不生效，保持
   官方口径）。手工创建预设时填；`/maisave` 保存官方人格时此项为空（回退官方昵称）。
+- **`replyer_system_prefix` / `planner_system_prefix`（可选）**：整段系统提示词的
+  前缀。激活后拼在对应通道请求首条 system 文本的最前面，与原文之间留一个空行，
+  原文一字不改；只改第一条 `SystemMessageItem` 的第一个文本 part，请求里没有系统
+  文本时不插入。留空 = 不插入，主人格始终不插入。
 - **`duration_minutes` = 该预设的"默认切换时长"**：当有人/脚本用
   `ctx.swap("work_mode")` 或 `/mps swap work_mode`（不带显式时长；命令需管理员）
   切到它时，本次激活最多持续该分钟数，到点自动恢复主人格；`0`（默认推荐）= 一直用、
@@ -818,6 +824,8 @@ created_at = "2026-09-06T19:00:00+08:00"
 - `expression`：基于主人格的"表达"改写为风格化表达（怎么说）；
 - `persona`：基于主人格的"人格约束"改写为风格化人格（我是谁/红线）；
 - `behavior`：基于主人格的"行为风格"改写（何时说/参与姿态）；
+- `replyer_system_prefix` / `planner_system_prefix`（可选）：整段系统提示词前缀，
+  分别拼在 replyer/planner 请求首条 system 文本最前面（见第 8 节）；
 - `duration_minutes`：新人格的**默认切换时长**——切换时未显式声明则按此计时、到点
   自动恢复主人格。默认给 `0`（一直用、不自动恢复）除非用户明确要"切到后 X 分钟
   自动回主人格"；预设文件本身永不过期；
