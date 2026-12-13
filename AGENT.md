@@ -712,6 +712,8 @@ persona = """你是专注工作的助手。"""
 behavior = """优先处理任务相关话题。"""
 replyer_system_prefix = """当前处于工作模式，回复保持简洁。"""
 planner_system_prefix = """当前处于工作模式，优先安排任务相关话题。"""
+replyer_model_list = ["gemini-2.5-pro", "deepseek-v3.2"]   # 可选：该人格的 replyer 模型表
+replyer_model_strategy = "balance"   # 可选：sequential 按顺序 / balance 轮流 / random 随机
 duration_minutes = 0
 created_at = "2026-09-06T19:00:00+08:00"
 ```
@@ -728,6 +730,15 @@ created_at = "2026-09-06T19:00:00+08:00"
   前缀。激活后拼在对应通道请求首条 system 文本的最前面，与原文之间留一个空行，
   原文一字不改；只改第一条 `SystemMessageItem` 的第一个文本 part，请求里没有系统
   文本时不插入。留空 = 不插入，主人格始终不插入。
+- **`replyer_model_list` / `replyer_model_strategy`（可选，v1.5.1 起）**：该人格的
+  replyer 模型表。人设激活期间，每次回复按策略从表中选定具体模型（写回宿主
+  `model_name`；`task_name` 不动，全局 replyer 任务的温度等其余配置继续生效）。
+  策略取值沿用宿主任务配置的三分法：`sequential` 按顺序（每次取最靠前）、
+  `balance` 轮流（宿主的按负载均衡需要逐模型 token 记账，插件按「轮流」字面
+  实现为顺序轮换）、`random` 随机；缺省 `balance`。留空 = 不改模型选择，沿用
+  全局 `model_task_config.replyer`。模型名必须真实存在于主程序模型配置，拼错时
+  该次生成失败；重试换模型类插件（如 Filter-sama）在重试期指定的模型优先于
+  本表。
 - **`duration_minutes` = 该预设的"默认切换时长"**：当有人/脚本用
   `ctx.swap("work_mode")` 或 `/mps swap work_mode`（不带显式时长；命令需管理员）
   切到它时，本次激活最多持续该分钟数，到点自动恢复主人格；`0`（默认推荐）= 一直用、
@@ -741,7 +752,7 @@ created_at = "2026-09-06T19:00:00+08:00"
 
 1. `/mps script list` — 脚本是否加载、处理器数量、错误详情；
 2. `/mps script reload` — 修改后强制重载；
-3. `/mps status` — 各聊天流当前人格与剩余时长、生效预设权重；
+3. `/mps status` — 各聊天流当前人格与剩余时长、生效预设权重、激活人设的回复模型表；
 4. `/mps list` — 可用的预设名（公开命令，人人可用）；
 5. 插件日志（debug 级）记录每次注入与切换；`ctx.log(...)` 可输出脚本侧信息。
 
@@ -760,6 +771,11 @@ created_at = "2026-09-06T19:00:00+08:00"
   精确先后关系。
 - **脚本模块在热重载/插件重启时被整体重建**（模块级变量清零）——跨事件状态必须用
   `ctx.kv_*`（5.1b）落盘；模块全局只适合"本次加载内的一次性缓存"。
+- 人设 replyer 模型表是逐请求的模型选择，不提供故障转移：选中的模型请求失败时
+  按宿主失败流程处理（不会自动换表内下一个）；「轮流」游标为内存态，插件重载后
+  从表头重新开始。
+- 预设回显（`/mps maiload`）与 `/mps status` 会显示模型表，但模型选择本身不受
+  脚本影响——脚本只切换人设，模型表随预设自动生效。
 - **KV 表是全部脚本共享的一张表**（`personality/script_kv.json`），键名请带脚本
   前缀；条目上限 512，超限写入返回 False（记 log 排查）。
 - `ctx.bot_user_id` 来自官方 `bot.qq_account`——读取失败/为空/多账号平台时为空串，
@@ -826,6 +842,8 @@ created_at = "2026-09-06T19:00:00+08:00"
 - `behavior`：基于主人格的"行为风格"改写（何时说/参与姿态）；
 - `replyer_system_prefix` / `planner_system_prefix`（可选）：整段系统提示词前缀，
   分别拼在 replyer/planner 请求首条 system 文本最前面（见第 8 节）；
+- `replyer_model_list` / `replyer_model_strategy`（可选）：该人格激活期间的
+  replyer 模型表与调用策略，用户要求"这个人设用指定模型"时配置（见第 8 节）；
 - `duration_minutes`：新人格的**默认切换时长**——切换时未显式声明则按此计时、到点
   自动恢复主人格。默认给 `0`（一直用、不自动恢复）除非用户明确要"切到后 X 分钟
   自动回主人格"；预设文件本身永不过期；

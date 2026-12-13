@@ -12,6 +12,11 @@ system 消息里的官方人格/表达/行为段落**改写**为预设内容—�
 误删官方内容；主人格（无预设激活）时 system 原样不动，到期/revert 后即恢复
 官方原样（不修改官方配置文件，仍可逆）。
 
+**人设 replyer 模型表**（v1.5.1 起，可选）：预设新增 ``replyer_model_list``
+与 ``replyer_model_strategy`` 字段，人设激活期间每次回复按策略（sequential
+按顺序 / balance 轮流 / random 随机，取值沿用宿主任务配置的三分法）从模型表
+选定具体模型；字段留空或主人格时不改模型选择，沿用全局配置。
+
 命令（★ = 仅管理员可用，见 ``_is_admin_call``；status / list 公开）：
     /mps maisave [名称] [时长]  ★ 保存官方当前人格为预设（名称缺省 presetN，时长缺省 0=永久）
     /mps maisave list          列出全部预设（只读公开，等价写法：/mps list）
@@ -73,6 +78,11 @@ from .injectors import (
     rewrite_first_system_item,
 )
 from .preset_store import PresetStore, PersonaPreset, validate_preset_name
+from .replyer_models import (
+    format_replyer_model_table,
+    pick_replyer_model,
+    should_take_over_model_name,
+)
 from .script_host import ScriptHost
 from .swap_engine import (
     MAIN_MARKER,
@@ -108,7 +118,7 @@ _STREAM_KEY_CACHE_MAX = 4096
 _STREAM_REFRESH_MIN_INTERVAL_SEC = 5.0
 
 # 配置版本：与 _manifest.json 的 version 保持同步（1.2.3 起为硬性要求）
-SUPPORTED_CONFIG_VERSION = "1.5.0"
+SUPPORTED_CONFIG_VERSION = "1.5.1"
 
 
 # ======================================================================
@@ -510,6 +520,9 @@ class MaiPersonalitySwapPlugin(MaiBotPlugin):
         self._anchor_warned = {"replyer": False, "planner": False}
         # 配置页「预设权重表」解析失败告警：只警告一次（on_config_update 后重置）
         self._weights_parse_warned = False
+        # replyer 模型表「轮流」策略的轮换游标：预设名 → 下次取用序号
+        # （内存态；插件重载后从表头重新开始轮换）
+        self._replyer_rr_cursor: Dict[str, int] = {}
         # 宿主管理员名单缓存（plugin.permission 归一后的纯 ID）：供同步脚本路径
         # （script_caller_is_admin）在不能 await 的场景使用；异步路径每次判定时
         # 顺带刷新，脚本 timer tick 亦定期刷新
@@ -794,7 +807,7 @@ class MaiPersonalitySwapPlugin(MaiBotPlugin):
             if not key:
                 await self._refresh_stream_map()
                 key = self._stream_key_cache.get(normalized, "")
-            return key or normalized  # 映射缺失时兜底用 stream_id 命名，保证功能可用
+            return key or normalized  # 映射缺失时回退用 stream_id 命名，保证功能可用
         return "main"
 
     def _stream_allowed(self, message: dict) -> bool:
@@ -1028,8 +1041,10 @@ class MaiPersonalitySwapPlugin(MaiBotPlugin):
 
     @HookHandler(
         REPLYER_HOOK,
-        name="mps_replyer_style_inject",
-        description="replyer 注入统一在 before_model_request 以覆盖 system 方式完成，本通道不再追加 extra_prompt",
+        name="mps_replyer_model_table",
+        description="人设 replyer 模型表：预设配置了模型表时按策略（sequential 按顺序 / "
+        "balance 轮流 / random 随机）选定本次回复使用的具体模型写回 model_name；"
+        "更早处理器已指定模型（如 Filter-sama 的重试换模型）时让位",
         mode=HookMode.BLOCKING,
         order=HookOrder.LATE,
     )
@@ -1038,15 +1053,40 @@ class MaiPersonalitySwapPlugin(MaiBotPlugin):
         session_id: str = "",
         **kwargs: Any,
     ) -> Dict[str, Any]:
-        """replyer extra_prompt 通道（已废弃追加，保留注册以防宿主空转）。
+        """replyer 模型表通道（v1.5.1 起）。
 
-        覆盖注入统一在 ``before_model_request`` 改写首条 system 完成；merge /
-        independent 两模式一律不再往 extra_prompt 追加——避免人格以"用户消息"
-        形式叠在官方 system 之上、被模型当作提示注入忽略。
+        预设的 ``replyer_model_list`` 非空且当前处于人设激活时，按
+        ``replyer_model_strategy`` 从模型表选一个具体模型写回宿主的
+        ``model_name``，本次生成直选该模型；``task_name`` 一律不改写，全局
+        replyer 任务的其余配置（温度、输出上限等）继续生效。协调规则：宿主
+        每轮生成尝试都以空 ``model_name`` 触发本 Hook，进入值非空即代表更早
+        的处理器（如 Filter-sama 的重试换模型）已显式指定，此时让位。模型表
+        留空或主人格时不写任何字段，行为与旧版一致。
         """
 
-        del session_id
-        return {"action": "continue"}
+        preset = await self._active_preset_for_stream(session_id)
+        if preset is None or not preset.replyer_model_list:
+            return {"action": "continue"}
+        if not should_take_over_model_name(kwargs.get("model_name")):
+            return {"action": "continue"}
+        cursor = self._replyer_rr_cursor.get(preset.name, 0)
+        model_name, next_cursor = pick_replyer_model(
+            preset.replyer_model_list,
+            preset.replyer_model_strategy,
+            cursor,
+        )
+        if not model_name:
+            return {"action": "continue"}
+        self._replyer_rr_cursor[preset.name] = next_cursor
+        self._log(
+            "debug",
+            f"replyer 模型表选定「{model_name}」（预设={preset.name}，"
+            f"策略={preset.replyer_model_strategy}，session={session_id or '未知'}）",
+        )
+        return {
+            "action": "continue",
+            "modified_kwargs": {**kwargs, "session_id": session_id, "model_name": model_name},
+        }
 
     def _apply_system_prefix(self, items: List[Any], preset: PersonaPreset, prefix: str) -> List[Any]:
         """把预设的系统提示词前缀拼到首条 system 文本最前面（前缀为空时不插入）。"""
@@ -1977,15 +2017,21 @@ class MaiPersonalitySwapPlugin(MaiBotPlugin):
         """
 
         swapped = self.state.list_swapped()
+        # 激活中预设的 replyer 模型表行：同一预设只读一次文件（同步 IO 移入线程）
+        model_lines: Dict[str, str] = {}
+        for swapped_state in swapped.values():
+            if swapped_state.preset and swapped_state.preset not in model_lines:
+                model_lines[swapped_state.preset] = await self._replyer_model_line(swapped_state.preset)
         lines = ["【夺舍麦麦状态】"]
         if is_admin:
             if not swapped:
                 lines.append("所有聊天流均为主人格")
             for key, state in swapped.items():
-                lines.append(self._format_swap_state(key, state))
+                lines.append(self._format_swap_state(key, state, model_lines.get(state.preset, "")))
         else:
             key = await self._scope_key_for_stream(stream_id)
-            lines.append(self._format_swap_state(key, self.state.get(key)))
+            current = self.state.get(key)
+            lines.append(self._format_swap_state(key, current, model_lines.get(current.preset, "")))
             others = sum(1 for other in swapped if other != key)
             if others:
                 lines.append(f"（另有 {others} 个聊天流处于非主人格状态，明细仅管理员可见）")
@@ -2184,8 +2230,21 @@ class MaiPersonalitySwapPlugin(MaiBotPlugin):
             self._log("warning", f"合并转发失败，回退为文本发送：{exc}")
             await self.ctx.send.text(f"{header}\n\n{body}", stream_id, storage_message=False)
 
-    def _format_swap_state(self, key: str, state: SwapState) -> str:
-        """格式化单个替换状态行。"""
+    async def _replyer_model_line(self, preset_name: str) -> str:
+        """状态展示用的预设 replyer 模型表行；未配置或预设缺失返回空串。"""
+
+        if self._preset_store is None or not preset_name:
+            return ""
+        preset = await asyncio.to_thread(self._preset_store.load, preset_name)
+        if preset is None or not preset.replyer_model_list:
+            return ""
+        return (
+            "回复模型表："
+            + format_replyer_model_table(preset.replyer_model_list, preset.replyer_model_strategy)
+        )
+
+    def _format_swap_state(self, key: str, state: SwapState, model_note: str = "") -> str:
+        """格式化单个替换状态行；预设配置了 replyer 模型表时经 model_note 拼接展示。"""
 
         if state.is_main:
             return f"- {key}：主人格"
@@ -2196,7 +2255,10 @@ class MaiPersonalitySwapPlugin(MaiBotPlugin):
             minutes = int(remaining // 60)
             seconds = int(remaining % 60)
             duration_note = f"剩余 {minutes} 分 {seconds} 秒"
-        return f"- {key}：「{state.preset}」（{duration_note}，来源：{state.source or '未知'}）"
+        line = f"- {key}：「{state.preset}」（{duration_note}，来源：{state.source or '未知'}）"
+        if model_note:
+            line = f"{line}｜{model_note}"
+        return line
 
     def _preset_display_name(self, preset: PersonaPreset) -> str:
         """预设生效时 system 身份段用的 bot 名字。

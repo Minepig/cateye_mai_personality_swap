@@ -19,12 +19,18 @@ import os
 import re
 import tomllib
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import List, Optional
 
 import tomlkit
+
+from .replyer_models import (
+    format_replyer_model_table,
+    normalize_replyer_model_list,
+    normalize_replyer_strategy,
+)
 
 PRESET_SUFFIX = ".toml"
 BACKUP_DIR_NAME = "backup"
@@ -45,6 +51,10 @@ class PersonaPreset:
         behavior: 行为风格（何时说/参与姿态，注入 planner）。
         replyer_system_prefix: 回复模型系统提示词最前面的自定义段落（空=不插入）。
         planner_system_prefix: 规划模型系统提示词最前面的自定义段落（空=不插入）。
+        replyer_model_list: 人设 replyer 模型表（具体模型名列表；空=不动模型
+            选择，沿用全局 model_task_config.replyer）。
+        replyer_model_strategy: 模型表调用策略（sequential 按顺序 / balance
+            轮流 / random 随机；读取时规整，缺省 balance）。
         duration_minutes: 生效时长（分钟）；0 表示一直替换。
         created_at: 创建时间（ISO 字符串，仅作记录）。
     """
@@ -56,6 +66,8 @@ class PersonaPreset:
     behavior: str = ""
     replyer_system_prefix: str = ""
     planner_system_prefix: str = ""
+    replyer_model_list: List[str] = field(default_factory=list)
+    replyer_model_strategy: str = ""
     duration_minutes: int = 0
     created_at: str = ""
 
@@ -77,6 +89,9 @@ class PersonaPreset:
         if str(self.planner_system_prefix or "").strip():
             lines.append("— 规划系统前缀 —")
             lines.append(self.planner_system_prefix.strip())
+        if self.replyer_model_list:
+            lines.append("— 回复模型表 —")
+            lines.append(format_replyer_model_table(self.replyer_model_list, self.replyer_model_strategy))
         return lines
 
 
@@ -172,6 +187,8 @@ class PresetStore:
             behavior=str(raw.get("behavior") or ""),
             replyer_system_prefix=str(raw.get("replyer_system_prefix") or ""),
             planner_system_prefix=str(raw.get("planner_system_prefix") or ""),
+            replyer_model_list=normalize_replyer_model_list(raw.get("replyer_model_list")),
+            replyer_model_strategy=normalize_replyer_strategy(raw.get("replyer_model_strategy")),
             duration_minutes=_to_int(raw.get("duration_minutes"), 0),
             created_at=str(raw.get("created_at") or ""),
         )
@@ -196,6 +213,9 @@ class PresetStore:
             doc["replyer_system_prefix"] = tomlkit.string(preset.replyer_system_prefix, multiline=True)
         if str(preset.planner_system_prefix or "").strip():
             doc["planner_system_prefix"] = tomlkit.string(preset.planner_system_prefix, multiline=True)
+        if preset.replyer_model_list:
+            doc["replyer_model_list"] = list(preset.replyer_model_list)
+            doc["replyer_model_strategy"] = normalize_replyer_strategy(preset.replyer_model_strategy)
         doc["duration_minutes"] = int(preset.duration_minutes)
         doc["created_at"] = preset.created_at or datetime.now().astimezone().isoformat()
         self._atomic_write_text(path, tomlkit.dumps(doc))

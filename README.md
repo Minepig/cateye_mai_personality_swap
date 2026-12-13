@@ -15,17 +15,17 @@ TOML 预设，再按聊天流手动切换，或按条件、概率、权重自动
 ## 运行条件
 
 - MaiBot 宿主需提供 `ctx.paths.data_dir`。取不到时插件抛 `RuntimeError`，拒绝
-  读写预设与状态（`plugin.py:613-628`）。
+  读写预设与状态（`plugin.py:626-641`）。
 - 预设读取使用 Python 标准库 `tomllib`，需要 Python 3.11+；写入依赖宿主环境
   自带的 `tomlkit`（`preset_store.py:5-7,17,27`）。manifest 的 `dependencies`
   为空，没有额外 pip 依赖声明。
 - 代码使用 `maibot_sdk` 的命令/Hook/配置基类与 pydantic v2 的 `field_validator`
   （`plugin.py:56-58`），这些由宿主环境提供。
 - 加载入口为模块级 `create_plugin()`，`config_model` 为
-  `MaiPersonalitySwapConfig`（`plugin.py:472-493,2255-2258`）。插件不随包附带
+  `MaiPersonalitySwapConfig`（`plugin.py:483-499,2424`）。插件不随包附带
   `config.toml`；配置字段带中文 label/hint 与 UI 元数据，在 WebUI 插件配置页修改。
 - manifest 声明的兼容区间：`host_application` 1.4.0 ~ 1.99.99，`sdk`
-  2.7.0 ~ 2.99.99；插件版本 1.5.0，许可证 MIT。
+  2.7.0 ~ 2.99.99；插件版本 1.5.1，许可证 MIT。
 - 把插件目录安装到宿主插件目录后由宿主加载。插件根目录的 `maips/`（下划线开头的
   随包模板）与 `preset/`（随包预设暂存区）随插件保留；脚本、预设、人格状态等运行
   数据写入宿主分配的数据目录。
@@ -108,7 +108,7 @@ TOML 预设，再按聊天流手动切换，或按条件、概率、权重自动
 /mps swap work_mode 120    # 只持续 120 分钟，到点自动恢复主人格
 /mps swap                  # 不带名称，切回主人格
 /mps swap 0                # 同上；首参 0 表示切回主人格
-/mps status                # 查看当前流状态、剩余时长、生效权重
+/mps status                # 查看当前流状态、剩余时长、生效权重、人设模型表
 ```
 
 - `swap.per_stream=true`（默认）时，只影响发指令的聊天流；关闭后 `/mps swap`
@@ -122,7 +122,7 @@ TOML 预设，再按聊天流手动切换，或按条件、概率、权重自动
 ## 预设文件
 
 预设存放在数据目录的 `preset/<名字>.toml`。文件名即预设名；文件里的 `name`
-仅作记录，读取时以文件名为权威名（`preset_store.py:141-165`）。正文用 TOML
+仅作记录，读取时以文件名为权威名（`preset_store.py:166-193`）。正文用 TOML
 多行基本字符串保存，换行原样保留，可以直接手工编辑。
 
 ```toml
@@ -133,6 +133,8 @@ persona = """你是专注工作的助手。不闲聊，不编造事实。"""
 behavior = """优先处理任务相关话题；与工作无关的闲聊简短回应。"""
 replyer_system_prefix = """当前处于工作模式，回复保持简洁。"""
 planner_system_prefix = """当前处于工作模式，优先安排任务相关话题。"""
+replyer_model_list = ["gemini-2.5-pro", "deepseek-v3.2"]   # 可选：该人格的 replyer 模型表
+replyer_model_strategy = "balance"   # 可选：模型表调用策略（sequential 按顺序 / balance 轮流 / random 随机）
 duration_minutes = 0            # 0 = 一直用；>0 = 切到它后默认持续 N 分钟
 created_at = "2026-09-06T19:00:00+08:00"  # 可选，仅记录
 ```
@@ -146,6 +148,8 @@ created_at = "2026-09-06T19:00:00+08:00"  # 可选，仅记录
 | `behavior` | 空 | 行为风格（何时说、参与姿态），注入 planner 的行为段 |
 | `replyer_system_prefix` | 空 | 回复侧系统前缀，拼在 replyer 请求首条 system 文本最前面 |
 | `planner_system_prefix` | 空 | 规划侧系统前缀，拼在 planner 请求首条 system 文本最前面 |
+| `replyer_model_list` | `[]` | 人设 replyer 模型表（具体模型名列表）；空 = 不改模型选择，沿用全局 |
+| `replyer_model_strategy` | `balance` | 模型表调用策略：`sequential` 按顺序 / `balance` 轮流 / `random` 随机 |
 | `duration_minutes` | `0` | 切到该预设且未显式指定时长时的默认持续分钟数；`0` = 一直用 |
 | `created_at` | 空 | 创建时间，仅作记录；`/maisave` 会写入 ISO 时间 |
 
@@ -171,11 +175,37 @@ created_at = "2026-09-06T19:00:00+08:00"  # 可选，仅记录
   显式时长（`/mps swap work_mode 120` 或脚本 `duration_minutes=120`）优先于
   文件值；`0` 表示永久，不自动恢复。
 
+### 人设 replyer 模型表
+
+预设可选配置自己的回复模型表：`replyer_model_list`（模型名列表）+
+`replyer_model_strategy`（调用策略）。人设激活期间，宿主每次生成回复前都会把
+模型选择交给本插件（`maisaka.replyer.before_request`），插件按策略从表中选定
+具体模型写回；两个字段留空（或主人格）时不改模型选择，沿用全局
+`model_config.toml` 的 `[model_task_config.replyer]`。
+
+策略取值沿用主程序任务配置的三分法：
+
+| 值 | 行为 |
+|---|---|
+| `sequential`（按顺序） | 每次都取表中配置顺序最靠前的模型，与主程序 sequential 策略一致 |
+| `balance`（轮流） | 按表顺序轮换，每次实际生效的选择把游标前移一位。主程序的 balance 是按逐模型 token 用量与惩罚值记账的负载均衡，插件没有逐请求数据通道，按「轮流」字面实现为顺序轮换 |
+| `random`（随机） | 每次随机取表中一个模型 |
+
+- 策略缺省 `balance`；写错或留空按默认处理，读取时自动规整。
+- `task_name` 不改写：全局 replyer 任务的温度、输出上限等其余配置继续生效，
+  本表只决定“这次用哪个模型”。模型名必须真实存在于主程序模型配置，拼错时
+  该次生成失败，不会自动改用表内其它模型。
+- 与 Filter-sama 等重试换模型插件共用同一 Hook：本插件排在它们之后执行，且
+  只在模型字段仍为宿主初始值（空）时填写——**首次生成按人设模型表，重试期
+  按对方指定的重试模型**。两插件同时启用不需要任何额外配置。
+- 「轮流」的游标按预设名存于内存，插件重载后从表头重新开始。
+- `/mps status` 显示激活人设的模型表；`/mps maiload` 预设回显包含模型表。
+
 ### 插件根 `preset/` 与数据目录 `preset/`
 
 - **插件根 `preset/`**：交付暂存区。随插件打包，默认只有 `.gitkeep`。插件每次
   加载（`on_load`）时扫描其中的 `*.toml`，名称合法且数据目录没有同名文件时
-  用 `shutil.copy2` 复制过去；源文件保留，同名跳过（`plugin.py:630-675`）。
+  用 `shutil.copy2` 复制过去；源文件保留，同名跳过（`plugin.py:643-688`）。
 - **数据目录 `preset/`**：运行数据。`/maisave` 保存、`/mps list` 读取、切换与
   注入都使用这里；备份在它的 `backup/` 子目录。
 
@@ -212,7 +242,7 @@ created_at = "2026-09-06T19:00:00+08:00"  # 可选，仅记录
   `storage_message=False` 投递：只显示在聊天界面，不写入消息库，因此不会
   出现在 replyer / planner 的对话上下文里。
 - 命令结果由插件主动发回：不超过 8 行且不超过 500 字符时直接发文本；更长时用
-  合并转发（正文每 40 行一块）；转发失败回退为纯文本（`plugin.py:2079-2134`）。
+  合并转发（正文每 40 行一块）；转发失败回退为纯文本（`plugin.py:2161-2231`）。
 
 其他常用写法：
 
@@ -226,7 +256,7 @@ created_at = "2026-09-06T19:00:00+08:00"  # 可选，仅记录
 
 ## 自动切换
 
-自动替换只在**非通知、非命令**的入站消息上评估。流程如下（`plugin.py:1337-1415`）：
+自动替换只在**非通知、非命令**的入站消息上评估。流程如下（`plugin.py:1377-1502`）：
 
 ```
 入站消息
@@ -242,10 +272,10 @@ created_at = "2026-09-06T19:00:00+08:00"  # 可选，仅记录
 
 > **`swap.per_stream=false`（且脚本接管时 `per_stream` 也为 false）时自动替换
 > 不会生效**：自动路径固定用消息的群号/QQ 号（映射缺失时为 `stream_id`）作为
-> 状态键写入（`plugin.py:1349,1409-1415`），而注入读取 `main`
-> （`plugin.py:830-837`），非管理员的 `/mps status` 也按 `main` 查询
-> （`plugin.py:1932`）；关键词命中也记录在 `main`，自动路径却按群号/QQ 号检查
-> （`plugin.py:1296,1324,1362-1367`）。需要自动替换时保持
+> 状态键写入（`plugin.py:1929,1540-1545`），而注入读取 `main`
+> （`plugin.py:858-863`），非管理员的 `/mps status` 也按 `main` 查询
+> （`plugin.py:2032-2033`）；关键词命中也记录在 `main`，自动路径却按群号/QQ 号检查
+> （`plugin.py:1381-1383,1409-1411,1508-1515`）。需要自动替换时保持
 > `swap.per_stream=true`。
 
 **默认配置的实际效果**：`condition.non_bot_keywords` 和 `bot_keywords` 默认是
@@ -272,7 +302,7 @@ created_at = "2026-09-06T19:00:00+08:00"  # 可选，仅记录
 - **自动切换的时长**：自动路径不显式传时长，因此使用被抽中预设的
   `duration_minutes`；`0` 表示一直用，正数表示到点自动恢复主人格。
 - **预设缺失**：抽中的预设文件被删除或损坏时，本轮记 warning 并跳过，不会
-  改变当前状态（`plugin.py:1405-1407`）。
+  改变当前状态（`plugin.py:1493-1495`）。
 
 ### 黑白名单的作用范围
 
@@ -284,7 +314,7 @@ created_at = "2026-09-06T19:00:00+08:00"  # 可选，仅记录
 - 脚本 `ctx.swap` / `ctx.revert` 的黑名单闸门按**事件发送者**的群号/QQ 号判定，
   不看 `scope` 目标：发送者所在流被拦截时静默返回；`scope="global"`（内部键
   `main`）或 `timer` 等没有发送者上下文的调用不检查名单，显式 `scope` 指向另一个
-  被拦截的流仍会执行（`plugin.py:924-935`）；
+  被拦截的流仍会执行（`plugin.py:947-958`）；
 - 手动命令不受名单影响；已经激活的预设也不会因为名单变化而停止注入。
 
 ### 状态持久化
@@ -303,7 +333,7 @@ created_at = "2026-09-06T19:00:00+08:00"  # 可选，仅记录
   hook 抛异常。此时该次切换不会写入磁盘，重启后按磁盘上已有的状态恢复
   （没有旧状态时为主人格；`swap_state.py:200-236`）。
 - 群号/QQ 号映射缺失时会退回用 `stream_id` 作为状态键，保证功能可用（
-  `plugin.py:778-788`）。
+  `plugin.py:784-811`）。
 
 ## 覆盖式注入
 
@@ -315,7 +345,7 @@ created_at = "2026-09-06T19:00:00+08:00"  # 可选，仅记录
 |---|---|---|
 | `maisaka.replyer.before_model_request` | BLOCKING / NORMAL | 把 user items 里的官方表达风格原文替换为预设 `expression`；按配置原文替换首条 system 的身份段（未命中退回模板锚点）；配置 `persona_name` 且官方昵称可用时追加当前身份提醒；把预设 `replyer_system_prefix` 拼到首条 system 文本最前面 |
 | `maisaka.planner.before_request` | BLOCKING / LATE | 按配置原文替换 system 首行的姓名/性格段与行为段（未命中退回模板锚点）；配置 `persona_name` 且官方昵称可用时人格化已知外壳句式，并追加当前身份提醒；把预设 `planner_system_prefix` 拼到首条 system 文本最前面 |
-| `maisaka.replyer.before_request` | BLOCKING / LATE | 保留注册但恒返回 `continue`，不再向 `extra_prompt` 追加内容 |
+| `maisaka.replyer.before_request` | BLOCKING / LATE | 人设 replyer 模型表：预设配置了模型表时按策略选定具体模型写回 `model_name`；人格注入不占用本通道 |
 
 ### replyer 的定位与回退
 
@@ -385,6 +415,11 @@ system 里。预设激活且 `compat.suppress_official_reply_style=true`（默�
 `extra_prompt` 协作式追加的插件互不覆盖；如果其它插件也改写了 system，导致
 本插件两级定位都未命中，会自动回退为 items 尾部追加。
 
+人设模型表与重试换模型插件的分工：`maisaka.replyer.before_request` 上若有
+Filter-sama 这类重试换模型插件，它们排在更早的槽位执行并只在**重试期**写入
+模型；本插件 LATE 且只在模型字段仍为宿主初始值（空）时填写。效果是首次生成
+按人设模型表、重试期按重试换模型，双方都不需要为对方做任何配置。
+
 ## 配置
 
 插件通过 `config_model` 声明配置，不随包附带 `config.toml`；字段带中文说明与
@@ -393,7 +428,7 @@ UI 元数据，在 WebUI 插件配置页修改。字段与默认值如下：
 | 配置项 | 默认 | 说明 |
 |---|---|---|
 | `plugin.enabled` | `true` | 插件总开关。关闭后命令返回“夺舍麦麦插件未启用”，注入与自动替换停止，消息/出站脚本派发提前返回 |
-| `plugin.config_version` | `"1.5.0"` | 配置版本，UI 中隐藏且禁用；代码只接收字段，不做版本校验或迁移 |
+| `plugin.config_version` | `"1.5.1"` | 配置版本，UI 中隐藏且禁用；代码只接收字段，不做版本校验或迁移 |
 | `filter.group_list` | `[]` | 群号名单；空名单不过滤 |
 | `filter.group_list_mode` | `"blacklist"` | `whitelist` = 仅名单内群生效；`blacklist` = 名单内群不生效 |
 | `filter.private_list` | `[]` | 私聊 QQ 号名单；空名单不过滤 |
@@ -424,12 +459,12 @@ UI 元数据，在 WebUI 插件配置页修改。字段与默认值如下：
   JSON 文本，值不丢。
 - 配置更新（`on_config_update`，`config_scope="self"`）时，`preset.backup_limit`
   通过 `PresetStore.set_backup_limit()` 立即应用，预设权重表重新解析；其余字段
-  按后续读取生效（`plugin.py:593-607`）。
+  按后续读取生效（`plugin.py:606-620`）。
 - **脚本接管**开启后：`swap`、`condition`、`weights` 配置按默认值处理，
   `script.enabled` 被忽略，`compat.suppress_official_reply_style` 强制为 `true`；
   `filter` 与 `plugin.enabled` 继续生效；注入方式仍是覆盖式，不受接管影响。
 - 配置页把 `[preset]` 标为“脚本接管时忽略”，但 `preset.backup_limit` 在实现中
-  始终读取配置值，接管开启时也不会回落到默认 5（`plugin.py:555,604,694`）。
+  始终读取配置值，接管开启时也不会回落到默认 5（`plugin.py:568,617,717`）。
 
 ## maips 自定义脚本
 
