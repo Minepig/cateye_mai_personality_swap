@@ -735,7 +735,7 @@ created_at = "2026-09-06T19:00:00+08:00"
   `model_name`；`task_name` 不动，全局 replyer 任务的温度等其余配置继续生效）。
   策略取值沿用宿主任务配置的三分法：`sequential` 按顺序（每次取最靠前）、
   `balance` 轮流（宿主的按负载均衡需要逐模型 token 记账，插件按「轮流」字面
-  实现为顺序轮换）、`random` 随机；缺省 `balance`。留空 = 不改模型选择，沿用
+  实现为顺序轮换）、`random` 随机；缺省 `sequential`。留空 = 不改模型选择，沿用
   全局 `model_task_config.replyer`。模型名必须真实存在于主程序模型配置，拼错时
   该次生成失败；重试换模型类插件（如 Filter-sama）在重试期指定的模型优先于
   本表。

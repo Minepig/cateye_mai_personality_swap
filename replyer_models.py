@@ -21,8 +21,8 @@ from typing import Any, List, Optional, Tuple
 
 # 与宿主 TaskConfig.selection_strategy 的取值保持一致
 REPLYER_MODEL_STRATEGIES: Tuple[str, ...] = ("sequential", "balance", "random")
-# 策略缺省值沿用宿主 TaskConfig 的默认 selection_strategy="balance"
-DEFAULT_REPLYER_MODEL_STRATEGY = "balance"
+# 策略缺省值：sequential（按顺序）
+DEFAULT_REPLYER_MODEL_STRATEGY = "sequential"
 
 _STRATEGY_LABELS = {"sequential": "按顺序", "balance": "轮流", "random": "随机"}
 
@@ -45,7 +45,7 @@ def normalize_replyer_model_list(raw: Any) -> List[str]:
 
 
 def normalize_replyer_strategy(raw: Any) -> str:
-    """规整策略名；空白或非法值回退默认（与宿主「未知策略按默认处理」一致）。"""
+    """规整策略名；空白或非法值回退默认。"""
 
     value = str(raw or "").strip().lower()
     return value if value in REPLYER_MODEL_STRATEGIES else DEFAULT_REPLYER_MODEL_STRATEGY

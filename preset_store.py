@@ -54,7 +54,7 @@ class PersonaPreset:
         replyer_model_list: 人设 replyer 模型表（具体模型名列表；空=不动模型
             选择，沿用全局 model_task_config.replyer）。
         replyer_model_strategy: 模型表调用策略（sequential 按顺序 / balance
-            轮流 / random 随机；读取时规整，缺省 balance）。
+            轮流 / random 随机；读取时规整，缺省 sequential）。
         duration_minutes: 生效时长（分钟）；0 表示一直替换。
         created_at: 创建时间（ISO 字符串，仅作记录）。
     """

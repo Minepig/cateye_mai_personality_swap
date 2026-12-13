@@ -149,7 +149,7 @@ created_at = "2026-09-06T19:00:00+08:00"  # 可选，仅记录
 | `replyer_system_prefix` | 空 | 回复侧系统前缀，拼在 replyer 请求首条 system 文本最前面 |
 | `planner_system_prefix` | 空 | 规划侧系统前缀，拼在 planner 请求首条 system 文本最前面 |
 | `replyer_model_list` | `[]` | 人设 replyer 模型表（具体模型名列表）；空 = 不改模型选择，沿用全局 |
-| `replyer_model_strategy` | `balance` | 模型表调用策略：`sequential` 按顺序 / `balance` 轮流 / `random` 随机 |
+| `replyer_model_strategy` | `sequential` | 模型表调用策略：`sequential` 按顺序 / `balance` 轮流 / `random` 随机 |
 | `duration_minutes` | `0` | 切到该预设且未显式指定时长时的默认持续分钟数；`0` = 一直用 |
 | `created_at` | 空 | 创建时间，仅作记录；`/maisave` 会写入 ISO 时间 |
 
@@ -191,7 +191,7 @@ created_at = "2026-09-06T19:00:00+08:00"  # 可选，仅记录
 | `balance`（轮流） | 按表顺序轮换，每次实际生效的选择把游标前移一位。主程序的 balance 是按逐模型 token 用量与惩罚值记账的负载均衡，插件没有逐请求数据通道，按「轮流」字面实现为顺序轮换 |
 | `random`（随机） | 每次随机取表中一个模型 |
 
-- 策略缺省 `balance`；写错或留空按默认处理，读取时自动规整。
+- 策略缺省 `sequential`；写错或留空按默认处理，读取时自动规整。
 - `task_name` 不改写：全局 replyer 任务的温度、输出上限等其余配置继续生效，
   本表只决定“这次用哪个模型”。模型名必须真实存在于主程序模型配置，拼错时
   该次生成失败，不会自动改用表内其它模型。
